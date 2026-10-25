@@ -217,13 +217,14 @@ jobs:
     name: publish GitHub release
     runs-on: ubuntu-26.04
     needs: [build, build-linux-distro]
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     steps:
-      - name: Check out release notes
+      - name: Check out release tag with history
         uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag }}
-          sparse-checkout: .github/release_notes
-          sparse-checkout-cone-mode: true
+          fetch-depth: 0
 
       - name: Download artifacts
         uses: actions/download-artifact@v8
@@ -231,9 +232,35 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Build complete release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          git fetch --tags --force
+          prev=$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)
+          {
+            echo "## 更新日志"
+            echo
+            if [ -f ".github/release_notes/${tag}.md" ]; then
+              cat ".github/release_notes/${tag}.md"
+              echo
+            fi
+            if [ -n "$prev" ]; then
+              echo "## 完整提交记录（${prev}..${tag}）"
+              echo
+              git log --pretty=format:'- %s (`%h`)' "${prev}..${tag}"
+            else
+              echo "## 完整提交记录"
+              echo
+              git log --pretty=format:'- %s (`%h`)' "${tag}"
+            fi
+            echo
+          } > release-notes.md
+
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag }}
           files: release-assets/*
-          body_path: .github/release_notes/${{ inputs.tag }}.md
+          body_path: release-notes.md

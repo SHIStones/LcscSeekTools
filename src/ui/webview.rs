@@ -25,16 +25,13 @@ mod platform {
         HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
     };
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{
-        ClientToScreen, COLOR_WINDOW, HBRUSH, UpdateWindow,
-    };
-    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, ClientToScreen, HBRUSH, UpdateWindow};
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowPos, ShowWindow,
-        TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SWP_NOACTIVATE, WNDCLASSW,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
+        MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+        SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 
@@ -234,10 +231,7 @@ mod platform {
     fn physical_rect(width: i32, height: i32) -> wry::Rect {
         wry::Rect {
             position: Position::Physical(PhysicalPosition::new(0, 0)),
-            size: Size::Physical(PhysicalSize::new(
-                width.max(1) as u32,
-                height.max(1) as u32,
-            )),
+            size: Size::Physical(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32)),
         }
     }
 
@@ -245,9 +239,8 @@ mod platform {
 
     impl HasWindowHandle for RawWindow {
         fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            let handle = Win32WindowHandle::new(
-                NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?,
-            );
+            let handle =
+                Win32WindowHandle::new(NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?);
             Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
         }
     }
@@ -321,7 +314,9 @@ mod platform {
             let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         }
         let Some(host) = create_host(app, &initial_bounds) else {
-            set_error(Some("could not create the embedded browser window".to_string()));
+            set_error(Some(
+                "could not create the embedded browser window".to_string(),
+            ));
             return;
         };
 
@@ -374,7 +369,11 @@ mod platform {
             while let Ok(command) = receiver.try_recv() {
                 handled = true;
                 match command {
-                    Command::Show { id, bounds: next, visible: next_visible } => {
+                    Command::Show {
+                        id,
+                        bounds: next,
+                        visible: next_visible,
+                    } => {
                         bounds = next;
                         visible = next_visible;
                         if let Some(webview) = webview.as_ref() {
@@ -441,9 +440,7 @@ mod platform {
                 }
             }
 
-            while unsafe {
-                PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE)
-            } != 0
+            while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
             {
                 unsafe {
                     TranslateMessage(&message);
@@ -458,7 +455,14 @@ mod platform {
             if should_show != host_visible {
                 host_visible = should_show;
                 unsafe {
-                    ShowWindow(host, if should_show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                    ShowWindow(
+                        host,
+                        if should_show {
+                            SW_SHOWNOACTIVATE
+                        } else {
+                            SW_HIDE
+                        },
+                    );
                 }
             }
 
@@ -563,11 +567,7 @@ mod platform {
         Err("The embedded web preview is available on Windows only.".to_string())
     }
 
-    pub fn preload(
-        _window: &mut Window,
-        _id: &str,
-        _bounds: Bounds<Pixels>,
-    ) -> Result<(), String> {
+    pub fn preload(_window: &mut Window, _id: &str, _bounds: Bounds<Pixels>) -> Result<(), String> {
         Err("The embedded web preview is available on Windows only.".to_string())
     }
 

@@ -2,23 +2,65 @@ name: deploy
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - master
+    paths:
+      - Cargo.toml
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag to build, for example v1.0.20
-        required: true
-        type: string
 
 permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: check version
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.version.outputs.changed }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Read version and look for its tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "Could not read the package version from Cargo.toml" >&2
+            exit 1
+          fi
+          tag="v$version"
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag already exists; the version did not change, so no release runs."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New version $version; releasing $tag."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create the version tag
+        if: steps.version.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "${{ steps.version.outputs.tag }}"
+          git push origin "${{ steps.version.outputs.tag }}"
+
   release:
     name: build and publish release
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      tag: ${{ needs.prepare.outputs.tag }}
     permissions:
       contents: write

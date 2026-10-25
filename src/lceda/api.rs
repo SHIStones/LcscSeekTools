@@ -192,9 +192,8 @@ impl LcedaClient {
             .and_then(|attributes| attributes.get("Datasheet"))
             .and_then(Value::as_str)
             .unwrap_or_default();
-        item_page_url_from_datasheet(datasheet).ok_or_else(|| {
-            AppError::Other(format!("LCSC returned no product page for {lcsc_id}"))
-        })
+        item_page_url_from_datasheet(datasheet)
+            .ok_or_else(|| AppError::Other(format!("LCSC returned no product page for {lcsc_id}")))
     }
 
     async fn get_json(&self, url: &str) -> Result<Value> {

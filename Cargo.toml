@@ -27,7 +27,6 @@ dark-light = "3.0.0"
 directories = "6.0.0"
 encoding_rs = "0.8.42"
 futures-util = "0.3.34"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 log = "0.4.34"
 regex = "1.13.1"
 rfd = "0.17.2"

@@ -3,7 +3,6 @@
 //! GPUI renders.
 
 pub mod export;
-pub mod font;
 pub mod history;
 pub mod monitor;
 pub mod more;

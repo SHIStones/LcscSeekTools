@@ -20,19 +20,11 @@ use gpui_kit::*;
 
 use crate::config::{AppConfig, ExportConfig, MonitorConfig};
 use crate::monitor::{MonitorHandle, MonitorState};
-use crate::ui::fonts::FontSlot;
 use crate::ui::locale::{self, Lang};
 use crate::ui::{components, fonts, theme};
 
 pub const PATTERN_QUICK: &str = "regex:(?m)^(C\\d{3,})$";
 pub const PATTERN_FULL: &str = "regex:编号[：:]\\s*(C\\d+)";
-const RELEASES_API_URL: &str = "https://api.github.com/repos/ref42/seex/releases/latest";
-const RELEASES_WEB_URL: &str = "https://github.com/ref42/seex/releases/latest";
-/// How long after start-up the first background update check runs, and how
-/// often it asks again. The check used to happen only when someone pressed the
-/// button on the More page, so a release could sit unnoticed indefinitely.
-const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(5);
-const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -42,7 +34,6 @@ pub enum Page {
     /// The browser's own preview dialog, embedded in a WebView.
     Preview,
     More,
-    Font,
 }
 
 /// Every text box the pages own, created the first time a page asks for it.
@@ -54,7 +45,6 @@ pub enum InputSlot {
     Parallel,
     StrokeHex,
     FillHex,
-    FontSearch,
     PreviewId,
 }
 
@@ -98,21 +88,6 @@ impl ColorSlot {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct UpdateState {
-    pub checking: bool,
-    pub checked: bool,
-    pub latest_version: Option<String>,
-    pub release_url: Option<String>,
-    pub error: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-pub struct GitHubRelease {
-    pub tag_name: String,
-    pub html_url: String,
-}
-
 #[derive(Clone, Copy)]
 pub enum FileDialogKind {
     SaveCsv,
@@ -147,10 +122,6 @@ pub enum HintArea {
 pub struct SeexUi {
     pub state: Arc<Mutex<MonitorState>>,
     _monitor: MonitorHandle,
-    /// The donation code — one image covering both payment apps — decoded once
-    /// from the embedded PNG.
-    pub donation_code: Arc<Image>,
-    pub donation_aspect: f32,
     pub page: Page,
     pub pin_on_top: bool,
     pub show_matched: bool,
@@ -159,10 +130,6 @@ pub struct SeexUi {
     pub match_full: bool,
     pub clear_confirm: bool,
     last_theme_check: Instant,
-    pub update_state: Arc<Mutex<UpdateState>>,
-    /// When the next background update check falls due.
-    next_update_check: Instant,
-    pub show_donate: bool,
     pub theme_preset: String,
     pub schematic_stroke_color: [u8; 3],
     /// `None` is the "no colour" fill: the symbol body keeps its outline and is
@@ -194,22 +161,14 @@ pub struct SeexUi {
     pub hover_hint: Option<(HintArea, SharedString)>,
     config_dirty: bool,
     config_save_time: Option<Instant>,
-    /// Roman-script face chosen on the Font page; `None` means the platform UI
-    /// face picked at start-up.
+    /// The saved Roman-script face; `None` means the platform UI face.
     pub font_latin_choice: Option<String>,
-    /// CJK face, which GPUI uses as the fallback for Han characters.
+    /// The saved CJK face fallback.
     pub font_han_choice: Option<String>,
     /// The family every text run starts from.
     pub font_latin: SharedString,
     /// Consulted only for characters the Latin family cannot draw.
     pub han_fallbacks: FontFallbacks,
-    /// Every installed family, arranged for the two pickers.
-    pub latin_choices: Vec<String>,
-    pub han_choices: Vec<String>,
-    /// Which picker, if either, is open on the Font page.
-    pub font_picker: Option<FontSlot>,
-    /// Every family the system reports, read once at start-up.
-    pub font_names: Vec<String>,
     /// The face used for timestamps and other monospaced text.
     pub mono_family: SharedString,
     /// The Web tab's own copy of the online dialog: last id, and the reason the
@@ -406,37 +365,18 @@ impl SeexUi {
 
         let font_names = cx.text_system().all_font_names();
         let mono_family: SharedString = mono_font(&font_names).into();
-        let latin_choices = fonts::choices(
-            &font_names,
-            fonts::FontSlot::Latin,
-            config.latin_font.as_deref(),
-        );
-        let han_choices = fonts::choices(
-            &font_names,
-            fonts::FontSlot::Han,
-            config.han_font.as_deref(),
-        );
         let font_latin: SharedString = config
             .latin_font
             .clone()
             .unwrap_or_else(|| system_font(&font_names).to_string())
             .into();
         let han_fallbacks = FontFallbacks::from_fonts(fonts::han_chain(config.han_font.as_deref()));
-        locale::set_lang(if config.ui_language.eq_ignore_ascii_case("chinese") {
-            Lang::Zh
-        } else {
-            Lang::En
-        });
+        locale::set_lang(Lang::Zh);
 
         let import_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(locale::t("Example: C2040, C42", "示例：C2040, C42"))
         });
-
-        let (donation_code, donation_aspect) = load_donation(
-            include_bytes!("../../assets/donate/donation_code.png").to_vec(),
-            ImageFormat::Png,
-        );
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -457,8 +397,6 @@ impl SeexUi {
         Self {
             state,
             _monitor: monitor,
-            donation_code,
-            donation_aspect,
             page: Page::Monitor,
             pin_on_top: false,
             show_matched: true,
@@ -467,9 +405,6 @@ impl SeexUi {
             match_full: true,
             clear_confirm: false,
             last_theme_check: Instant::now(),
-            update_state: Arc::new(Mutex::new(UpdateState::default())),
-            next_update_check: Instant::now() + UPDATE_CHECK_DELAY,
-            show_donate: config.show_donate,
             theme_preset: theme::normalize_theme_name(&config.theme),
             schematic_stroke_color: config.export.schematic_stroke_color,
             schematic_fill_color: config.export.schematic_fill_color,
@@ -499,10 +434,6 @@ impl SeexUi {
             font_han_choice: config.han_font.clone(),
             font_latin,
             han_fallbacks,
-            latin_choices,
-            han_choices,
-            font_picker: None,
-            font_names,
             mono_family,
             web_preview_id: None,
             web_preview_error: None,
@@ -684,7 +615,6 @@ impl SeexUi {
                 locale::t("no colour", "无颜色"),
                 self.schematic_fill_hex.clone(),
             ),
-            InputSlot::FontSearch => (locale::t("Search fonts", "搜索字体"), String::new()),
             InputSlot::PreviewId => ("C2766246", String::new()),
         }
     }
@@ -738,10 +668,6 @@ impl SeexUi {
                 cx.notify();
                 return;
             }
-            InputSlot::FontSearch => {
-                cx.notify();
-                return;
-            }
         }
         self.mark_config_dirty();
         cx.notify();
@@ -753,23 +679,12 @@ impl SeexUi {
         self.poll_file_dialog();
         self.process_config_save();
         self.sync_system_theme(cx);
-        self.check_for_updates_when_due();
         if let Some(show_until) = self.toast_state.show_until {
             if Instant::now() > show_until {
                 self.toast_state.message = None;
                 self.toast_state.show_until = None;
             }
         }
-    }
-
-    /// Asks GitHub once the interval has passed. Nobody has to go looking for a
-    /// release: the answer is announced in the status bar.
-    fn check_for_updates_when_due(&mut self) {
-        if Instant::now() < self.next_update_check {
-            return;
-        }
-        self.next_update_check = Instant::now() + UPDATE_CHECK_INTERVAL;
-        self.run_update_check(false);
     }
 
     fn sync_system_theme(&mut self, cx: &mut Context<Self>) {
@@ -790,72 +705,6 @@ impl SeexUi {
                 cx,
             );
         }
-    }
-
-    /// Asks GitHub for the latest release on a worker thread, exactly as the
-    /// egui page did, and parks the answer where the Updates panel reads it.
-    /// This is the button on the More page, so a failure is worth reporting.
-    pub fn start_update_check(&self) {
-        self.run_update_check(true);
-    }
-
-    /// The check itself. A background one keeps quiet when it cannot reach
-    /// GitHub: an error the user never asked for, on a page they never opened,
-    /// is worse than no answer at all.
-    fn run_update_check(&self, report_errors: bool) {
-        if let Ok(mut state) = self.update_state.lock() {
-            if state.checking {
-                return;
-            }
-            // The last answer stays on screen while the new one is on its way,
-            // so a reminder does not blink out every time the check re-runs.
-            state.checking = true;
-            state.error = None;
-        }
-
-        let state = Arc::clone(&self.update_state);
-        std::thread::spawn(move || {
-            let result = (|| -> Result<GitHubRelease, String> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|error| error.to_string())?;
-                runtime.block_on(async { fetch_latest_release().await })
-            })();
-
-            if let Ok(mut state) = state.lock() {
-                state.checking = false;
-                state.checked = true;
-                match result {
-                    Ok(release) => {
-                        state.latest_version =
-                            Some(release.tag_name.trim_start_matches('v').to_string());
-                        state.release_url = Some(release.html_url);
-                    }
-                    Err(error) => {
-                        if report_errors {
-                            state.error = Some(format!("Update check failed: {error}"));
-                        }
-                    }
-                }
-            }
-        });
-    }
-
-    /// The newer release to tell the user about, with the page that offers it.
-    /// `None` while the check is in flight, when the build is current, and when
-    /// the check could not reach GitHub.
-    pub fn available_update(&self) -> Option<(String, String)> {
-        let state = self.update_state.lock().ok()?;
-        let latest = state.latest_version.clone()?;
-        if !version_is_newer(&latest, env!("CARGO_PKG_VERSION")) {
-            return None;
-        }
-        let url = state
-            .release_url
-            .clone()
-            .unwrap_or_else(|| RELEASES_WEB_URL.to_string());
-        Some((latest, url))
     }
 
     pub fn start_file_dialog(&mut self, kind: FileDialogKind) {
@@ -939,8 +788,6 @@ impl SeexUi {
         if let Ok(state) = self.state.lock() {
             snapshot_config(
                 &state,
-                locale::lang(),
-                self.show_donate,
                 self.theme_preset.clone(),
                 self.schematic_stroke_color,
                 self.schematic_fill_color,
@@ -949,64 +796,6 @@ impl SeexUi {
             )
             .save();
         }
-    }
-
-    /// Re-labels every text box whose hint text depends on the language. The
-    /// placeholders are baked in when a box is created, so switching language
-    /// has to push new ones, or a box keeps the language it was born in.
-    pub fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.import_input.update(cx, |state, cx| {
-            state.set_placeholder(
-                locale::t("Example: C2040, C42", "示例：C2040, C42"),
-                window,
-                cx,
-            );
-        });
-        for (slot, en, zh) in [
-            (InputSlot::MatchedPath, "BOM CSV file", "BOM CSV 文件"),
-            (InputSlot::ExportPath, "Export directory", "导出目录"),
-            (InputSlot::LibraryName, "Library name", "库名称"),
-            (InputSlot::Parallel, "Parallel jobs", "并行任务数"),
-            (InputSlot::FontSearch, "Search fonts", "搜索字体"),
-            (InputSlot::PreviewId, "LCSC ID", "立创编号"),
-        ] {
-            if let Some(entity) = self.inputs.get(&slot).cloned() {
-                entity.update(cx, |state, cx| {
-                    state.set_placeholder(locale::t(en, zh), window, cx);
-                });
-            }
-        }
-    }
-
-    /// Applies the Roman-script face the Font page picked and remembers it.
-    pub fn set_latin_font(&mut self, family: String, cx: &mut Context<Self>) {
-        self.font_latin = family.clone().into();
-        self.font_latin_choice = Some(family.clone());
-        self.latin_choices = fonts::choices(
-            &self.font_names,
-            fonts::FontSlot::Latin,
-            self.font_latin_choice.as_deref(),
-        );
-        // Keep the kit's own widgets (text boxes, tooltips) on the same face.
-        cx.global_mut::<KitTheme>().font_family = family.clone().into();
-        fonts::remember(fonts::ui_font(family.into(), self.han_fallbacks.clone()));
-        self.mark_config_dirty();
-    }
-
-    /// Applies the Han face and rebuilds the fallback chain behind it.
-    pub fn set_han_font(&mut self, family: String) {
-        self.han_fallbacks = FontFallbacks::from_fonts(fonts::han_chain(Some(&family)));
-        self.font_han_choice = Some(family);
-        self.han_choices = fonts::choices(
-            &self.font_names,
-            fonts::FontSlot::Han,
-            self.font_han_choice.as_deref(),
-        );
-        fonts::remember(fonts::ui_font(
-            self.font_latin.clone(),
-            self.han_fallbacks.clone(),
-        ));
-        self.mark_config_dirty();
     }
 
     pub fn set_keyword_from_modes(&mut self) {
@@ -1033,7 +822,6 @@ impl SeexUi {
             .child(self.nav_item(Page::History, locale::t("History", "历史"), cx))
             .child(self.nav_item(Page::Export, locale::t("Export", "导出"), cx))
             .child(self.nav_item(Page::Preview, locale::t("Preview", "预览"), cx))
-            .child(self.nav_item(Page::Font, locale::t("Font", "字体"), cx))
             .child(self.nav_item(Page::More, locale::t("More", "更多"), cx))
             .child(div().flex_1())
             .child(self.pin_toggle(cx))
@@ -1102,7 +890,6 @@ impl SeexUi {
             Page::Export => self.export_page(window, cx),
             Page::Preview => self.web_preview_page(window, cx),
             Page::More => self.more_page(cx),
-            Page::Font => self.font_page(window, cx),
         };
 
         // A flex column, not the block default: a page that fills the space it
@@ -1229,9 +1016,7 @@ impl SeexUi {
     }
 
     /// Whatever the status bar is saying right now: a running notice if there is
-    /// one, otherwise the hint for the control under the pointer, otherwise the
-    /// waiting update. The first two use the same filled box; the update is the
-    /// same box again, but it takes a click.
+    /// one, otherwise the hint for the control under the pointer.
     fn status_message(&self) -> AnyElement {
         let (text, accent) = match self.toast_state.message {
             Some(ToastMessage::Success(ref message)) => (message.clone(), theme::success()),
@@ -1239,22 +1024,7 @@ impl SeexUi {
             Some(ToastMessage::Info(ref message)) => (message.clone(), theme::primary()),
             None => match self.hover_hint {
                 Some((HintArea::StatusBar, ref hint)) => (hint.to_string(), theme::primary()),
-                _ => {
-                    let Some((version, url)) = self.available_update() else {
-                        return div().into_any_element();
-                    };
-                    return components::status_button(
-                        "update-available",
-                        format!(
-                            "{} v{version} — {}",
-                            locale::t("Update to", "更新到"),
-                            locale::t("download", "下载")
-                        ),
-                        theme::primary(),
-                        move |_event: &ClickEvent, _window, cx| cx.open_url(&url),
-                    )
-                    .into_any_element();
-                }
+                _ => return div().into_any_element(),
             },
         };
         components::status_box(text, accent).into_any_element()
@@ -1296,8 +1066,6 @@ pub fn apply_config_to_state(config: &AppConfig, state: &mut MonitorState) {
 
 pub fn snapshot_config(
     state: &MonitorState,
-    language: Lang,
-    show_donate: bool,
     theme: String,
     schematic_stroke_color: [u8; 3],
     schematic_fill_color: Option<[u8; 3]>,
@@ -1324,11 +1092,6 @@ pub fn snapshot_config(
             matched_save_path: state.matched_save_path.clone(),
             bom_language: state.bom_language.clone(),
         },
-        ui_language: match language {
-            Lang::En => "english".to_string(),
-            Lang::Zh => "chinese".to_string(),
-        },
-        show_donate,
         theme,
         latin_font,
         han_font,
@@ -1362,81 +1125,10 @@ pub fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
     ])
 }
 
-pub fn version_is_newer(latest: &str, current: &str) -> bool {
-    let parse = |version: &str| {
-        version
-            .trim_start_matches('v')
-            .split('.')
-            .map(|part| part.parse::<u32>().unwrap_or(0))
-            .collect::<Vec<_>>()
-    };
-    let latest = parse(latest);
-    let current = parse(current);
-    for index in 0..latest.len().max(current.len()) {
-        let left = latest.get(index).copied().unwrap_or(0);
-        let right = current.get(index).copied().unwrap_or(0);
-        if left != right {
-            return left > right;
-        }
-    }
-    false
-}
-
-pub async fn fetch_latest_release() -> Result<GitHubRelease, String> {
-    let client = reqwest::Client::new();
-    let api_response = client
-        .get(RELEASES_API_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "SeEx")
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-
-    if api_response.status().is_success() {
-        return api_response
-            .json::<GitHubRelease>()
-            .await
-            .map_err(|error| error.to_string());
-    }
-
-    let api_status = api_response.status();
-    let web_response = client
-        .get(RELEASES_WEB_URL)
-        .header("User-Agent", "SeEx")
-        .send()
-        .await
-        .map_err(|error| {
-            format!("GitHub API returned {api_status}; web fallback failed: {error}")
-        })?;
-    let web_url = web_response.url().to_string();
-    let tag_name = web_url
-        .split("/releases/tag/")
-        .nth(1)
-        .filter(|tag| !tag.is_empty())
-        .map(|tag| tag.trim_end_matches('/').to_string())
-        .ok_or_else(|| {
-            format!("GitHub API returned {api_status}; latest release tag was not found")
-        })?;
-
-    Ok(GitHubRelease {
-        tag_name,
-        html_url: web_url,
-    })
-}
-
 pub fn copy_to_clipboard(text: &str) {
     if let Ok(mut clipboard) = arboard::Clipboard::new() {
         let _ = clipboard.set_text(text.to_string());
     }
-}
-
-/// Decodes the embedded donation code, keeping the aspect ratio the More page
-/// needs to size it.
-fn load_donation(bytes: Vec<u8>, format: ImageFormat) -> (Arc<Image>, f32) {
-    let aspect = image::load_from_memory(&bytes)
-        .map(|image| image.width() as f32 / image.height().max(1) as f32)
-        .unwrap_or(1.0);
-    (Arc::new(Image::from_bytes(format, bytes)), aspect)
 }
 
 pub fn first_line(content: &str, max_chars: usize) -> String {

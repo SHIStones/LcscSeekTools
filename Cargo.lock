@@ -6668,7 +6668,6 @@ dependencies = [
  "encoding_rs",
  "futures-util",
  "gpui-kit",
- "image",
  "log",
  "raw-window-handle",
  "regex",

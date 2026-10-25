@@ -1,4 +1,4 @@
-//! The Web tab: the LCSC preview dialog itself, inside an embedded browser.
+//! The Preview tab: the LCSC preview dialog itself, inside an embedded browser.
 //!
 //! The page only draws a small ID row; the three panels below it are the real
 //! web implementation in a WebView2 child window (see [`crate::ui::webview`]).
@@ -6,9 +6,17 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::*;
 
-use super::preview::normalize_lcsc_id;
 use crate::ui::app::{InputSlot, SeexUi};
 use crate::ui::{components, locale, theme, webview};
+
+fn normalize_lcsc_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    let digits = trimmed.strip_prefix('C')?;
+    if digits.is_empty() || digits.len() > 12 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("C{digits}"))
+}
 
 impl SeexUi {
     pub(crate) fn web_preview_page(

@@ -20,7 +20,6 @@ use gpui_kit::*;
 
 use crate::config::{AppConfig, ExportConfig, MonitorConfig};
 use crate::monitor::{MonitorHandle, MonitorState};
-use crate::preview::{OrbitCamera, PanelView, PartIndex, PreviewWorker};
 use crate::ui::fonts::FontSlot;
 use crate::ui::locale::{self, Lang};
 use crate::ui::{components, fonts, theme};
@@ -40,9 +39,8 @@ pub enum Page {
     Monitor,
     History,
     Export,
-    Preview,
     /// The browser's own preview dialog, embedded in a WebView.
-    WebPreview,
+    Preview,
     More,
     Font,
 }
@@ -146,132 +144,6 @@ pub enum HintArea {
     ExportToggles,
 }
 
-/// One of the two SVG panels of the preview page.
-pub struct PreviewPanelUi {
-    pub view: PanelView,
-    pub image: Option<Arc<RenderImage>>,
-    pub error: Option<String>,
-    /// The last pointer position while the drawing is being dragged.
-    pub drag: Option<Point<Pixels>>,
-    /// Pins/pads parsed from this drawing, used for hover highlighting.
-    pub index: Option<Arc<PartIndex>>,
-    pub hovered: Option<usize>,
-    /// Screen-pixel transform applied to the current picture while a gesture
-    /// runs; the sharp picture is rendered after the gesture settles.
-    pub display_offset: [f32; 2],
-    pub display_scale: f32,
-    /// Where the panel landed in the window, captured for cursor-anchored zoom.
-    pub bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
-    /// Debounces the sharp re-render behind a drag or a wheel zoom.
-    pub render_task: Option<Task<()>>,
-}
-
-impl Default for PreviewPanelUi {
-    fn default() -> Self {
-        Self {
-            view: PanelView::fitted(),
-            image: None,
-            error: None,
-            drag: None,
-            index: None,
-            hovered: None,
-            display_offset: [0.0, 0.0],
-            display_scale: 1.0,
-            bounds: Arc::new(Mutex::new(None)),
-            render_task: None,
-        }
-    }
-}
-
-/// The 3D panel of the preview page.
-pub struct PreviewModelUi {
-    pub camera: OrbitCamera,
-    pub default_camera: OrbitCamera,
-    pub image: Option<Arc<RenderImage>>,
-    pub error: Option<String>,
-    pub drag: Option<(MouseButton, Point<Pixels>)>,
-    /// Monotonic id of the newest camera the page asked for.
-    pub serial: u64,
-    /// Newest camera serial whose frame is on screen.
-    pub applied_serial: u64,
-    /// Screen-pixel offset applied to the current frame while a right-drag pan
-    /// is waiting for its render.
-    pub display_offset: [f32; 2],
-    /// Throttles the draft frames rendered while the model is dragged.
-    pub last_draft: Instant,
-    /// Renders the sharp frame once a wheel gesture has settled.
-    pub final_task: Option<Task<()>>,
-}
-
-impl Default for PreviewModelUi {
-    fn default() -> Self {
-        Self {
-            camera: OrbitCamera::fitted(),
-            default_camera: OrbitCamera::fitted(),
-            image: None,
-            error: None,
-            drag: None,
-            serial: 0,
-            applied_serial: 0,
-            display_offset: [0.0, 0.0],
-            last_draft: Instant::now(),
-            final_task: None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PreviewStatus {
-    Idle,
-    Loading,
-    Ready,
-    Failed(String),
-}
-
-impl Default for PreviewStatus {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
-
-impl PreviewStatus {
-    pub fn is_loading(&self) -> bool {
-        matches!(self, Self::Loading)
-    }
-}
-
-/// Everything the preview page owns.
-pub struct PreviewUi {
-    pub status: PreviewStatus,
-    pub loaded_id: Option<String>,
-    pub title: Option<String>,
-    /// A note the endpoint returned next to usable drawings.
-    pub message: Option<String>,
-    pub symbol: PreviewPanelUi,
-    pub footprint: PreviewPanelUi,
-    pub model: PreviewModelUi,
-    pub worker: Option<PreviewWorker>,
-    pub events_task: Option<Task<()>>,
-    pub generation: u64,
-}
-
-impl Default for PreviewUi {
-    fn default() -> Self {
-        Self {
-            status: PreviewStatus::Idle,
-            loaded_id: None,
-            title: None,
-            message: None,
-            symbol: PreviewPanelUi::default(),
-            footprint: PreviewPanelUi::default(),
-            model: PreviewModelUi::default(),
-            worker: None,
-            events_task: None,
-            generation: 0,
-        }
-    }
-}
-
 pub struct SeexUi {
     pub state: Arc<Mutex<MonitorState>>,
     _monitor: MonitorHandle,
@@ -340,8 +212,6 @@ pub struct SeexUi {
     pub font_names: Vec<String>,
     /// The face used for timestamps and other monospaced text.
     pub mono_family: SharedString,
-    /// The online preview page: its three panels, its worker and the last answer.
-    pub preview: PreviewUi,
     /// The Web tab's own copy of the online dialog: last id, and the reason the
     /// embedded browser could not start, if it could not.
     pub web_preview_id: Option<String>,
@@ -634,7 +504,6 @@ impl SeexUi {
             font_picker: None,
             font_names,
             mono_family,
-            preview: PreviewUi::default(),
             web_preview_id: None,
             web_preview_error: None,
         }
@@ -1164,7 +1033,6 @@ impl SeexUi {
             .child(self.nav_item(Page::History, locale::t("History", "历史"), cx))
             .child(self.nav_item(Page::Export, locale::t("Export", "导出"), cx))
             .child(self.nav_item(Page::Preview, locale::t("Preview", "预览"), cx))
-            .child(self.nav_item(Page::WebPreview, locale::t("Web", "网页"), cx))
             .child(self.nav_item(Page::Font, locale::t("Font", "字体"), cx))
             .child(self.nav_item(Page::More, locale::t("More", "更多"), cx))
             .child(div().flex_1())
@@ -1225,15 +1093,14 @@ impl SeexUi {
     }
 
     fn central(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.page != Page::WebPreview {
+        if self.page != Page::Preview {
             crate::ui::webview::hide();
         }
         let page = match self.page {
             Page::Monitor => self.monitor_page(window, cx),
             Page::History => self.history_page(cx),
             Page::Export => self.export_page(window, cx),
-            Page::Preview => self.preview_page(window, cx),
-            Page::WebPreview => self.web_preview_page(window, cx),
+            Page::Preview => self.web_preview_page(window, cx),
             Page::More => self.more_page(cx),
             Page::Font => self.font_page(window, cx),
         };

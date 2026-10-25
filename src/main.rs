@@ -19,7 +19,6 @@ mod lceda;
 mod lcsc;
 mod metadata;
 mod monitor;
-mod preview;
 mod progress;
 mod step_model;
 mod ui;

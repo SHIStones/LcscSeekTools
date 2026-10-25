@@ -14,8 +14,9 @@
 #[cfg(windows)]
 mod platform {
     use std::num::NonZeroIsize;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -40,12 +41,28 @@ mod platform {
     const CLASS_NAME: &str = "SeExWebPreviewHost";
 
     /// Finds the public product page's own "数据手册" button, opens its dialog
-    /// and keeps only the pin / pad / 3D columns visible, centered and scaled
-    /// to the available viewport.
+    /// and keeps only the pin / pad / 3D columns visible. The whole viewport is
+    /// covered by the dialog, so a click in the empty area can never reach the
+    /// page and dismiss/reload it; once the columns are laid out the page tells
+    /// the host it is ready, and only then is the hidden WebView shown.
     const PREVIEW_SCRIPT: &str = r##"
     (() => {
       if (window.__seexPreviewInstalled) return;
       window.__seexPreviewInstalled = true;
+      let readyPosted = false;
+
+      const notifyReady = () => {
+        if (readyPosted) return;
+        readyPosted = true;
+        const post = () => {
+          if (window.ipc && window.ipc.postMessage) {
+            window.ipc.postMessage('seex-preview-ready');
+          } else {
+            setTimeout(post, 200);
+          }
+        };
+        setTimeout(post, 350);
+      };
 
       const styleDialog = (dialog) => {
         const row = Array.from(dialog.children).find(
@@ -73,10 +90,9 @@ mod platform {
         }
 
         dialog.style.position = 'fixed';
-        dialog.style.left = '50%';
-        dialog.style.top = '50%';
-        dialog.style.width = 'auto';
-        dialog.style.height = 'auto';
+        dialog.style.inset = '0';
+        dialog.style.width = '100vw';
+        dialog.style.height = '100vh';
         dialog.style.maxWidth = 'none';
         dialog.style.maxHeight = 'none';
         dialog.style.margin = '0';
@@ -90,13 +106,36 @@ mod platform {
         dialog.style.alignItems = 'center';
         dialog.style.justifyContent = 'center';
         dialog.style.zIndex = '2147483647';
+        dialog.style.transform = 'none';
 
         const scale = Math.min(
-          (window.innerWidth - 24) / 760,
-          (window.innerHeight - 24) / 470,
+          (window.innerWidth - 64) / 660,
+          (window.innerHeight - 64) / 300,
           1.45
         );
-        dialog.style.transform = `translate(-50%, -50%) scale(${scale})`;
+        row.style.transform = `scale(${scale})`;
+        row.style.transformOrigin = 'center center';
+
+        if (dialog.dataset.seexShield !== '1') {
+          dialog.dataset.seexShield = '1';
+          const insideRow = (target) => {
+            const currentRow = Array.from(dialog.children).find(
+              (node) => node.querySelector && node.querySelector('#containerId')
+            );
+            return currentRow ? currentRow.contains(target) : false;
+          };
+          const swallow = (event) => {
+            if (!insideRow(event.target)) event.stopPropagation();
+          };
+          dialog.addEventListener('pointerdown', swallow, true);
+          dialog.addEventListener('mousedown', swallow, true);
+          dialog.addEventListener('click', swallow, true);
+          dialog.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') event.stopPropagation();
+          }, true);
+        }
+
+        notifyReady();
         return true;
       };
 
@@ -262,7 +301,7 @@ mod platform {
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class_name.as_ptr(),
                 title.as_ptr(),
-                WS_POPUP | WS_VISIBLE,
+                WS_POPUP,
                 origin_x + bounds.x,
                 origin_y + bounds.y,
                 bounds.width,
@@ -277,7 +316,6 @@ mod platform {
             return None;
         }
         unsafe {
-            ShowWindow(host, SW_SHOW);
             UpdateWindow(host);
         }
         Some(host)
@@ -304,6 +342,9 @@ mod platform {
         let mut last_position = (0, 0);
         let mut last_follow = Instant::now();
         let mut last_app_topmost = app_is_topmost(app);
+        let ready = Arc::new(AtomicBool::new(false));
+        let mut page_ready = false;
+        let mut host_visible = false;
 
         let initial_url = match resolve_page_url(&initial_id) {
             Ok(url) => {
@@ -316,10 +357,16 @@ mod platform {
             }
         };
 
+        let ready_signal = Arc::clone(&ready);
         let webview = match wry::WebViewBuilder::new()
             .with_url(initial_url)
             .with_bounds(physical_rect(bounds.width, bounds.height))
             .with_initialization_script(PREVIEW_SCRIPT)
+            .with_ipc_handler(move |request: wry::http::Request<String>| {
+                if request.body().trim() == "seex-preview-ready" {
+                    ready_signal.store(true, Ordering::SeqCst);
+                }
+            })
             .with_devtools(cfg!(debug_assertions))
             .build_as_child(&RawWindow(host as isize))
         {
@@ -345,6 +392,12 @@ mod platform {
                         if let Some(webview) = webview.as_ref() {
                             if current_id != id {
                                 current_id = id;
+                                page_ready = false;
+                                ready.store(false, Ordering::SeqCst);
+                                host_visible = false;
+                                unsafe {
+                                    ShowWindow(host, SW_HIDE);
+                                }
                                 match resolve_page_url(&current_id) {
                                     Ok(url) => {
                                         set_error(None);
@@ -370,12 +423,17 @@ mod platform {
                                     bounds.height,
                                     SWP_NOACTIVATE,
                                 );
-                                ShowWindow(host, SW_SHOW);
                             }
                         }
                     }
                     Command::Reload(id) => {
                         current_id = id;
+                        page_ready = false;
+                        ready.store(false, Ordering::SeqCst);
+                        host_visible = false;
+                        unsafe {
+                            ShowWindow(host, SW_HIDE);
+                        }
                         if let Some(webview) = webview.as_ref() {
                             match resolve_page_url(&current_id) {
                                 Ok(url) => {
@@ -388,6 +446,7 @@ mod platform {
                     }
                     Command::Hide => {
                         visible = false;
+                        host_visible = false;
                         unsafe {
                             ShowWindow(host, SW_HIDE);
                         }
@@ -402,6 +461,17 @@ mod platform {
                 unsafe {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
+                }
+            }
+
+            if !page_ready && ready.load(Ordering::SeqCst) {
+                page_ready = true;
+            }
+            let should_show = visible && page_ready;
+            if should_show != host_visible {
+                host_visible = should_show;
+                unsafe {
+                    ShowWindow(host, if should_show { SW_SHOW } else { SW_HIDE });
                 }
             }
 

@@ -71,7 +71,7 @@ The project history, in chronological order:
 ## What Will SeEx Not Support?
 
 > [!NOTE]
-> 1. SeEx will not add a `3D` model preview. Some derivative tools may include this feature, but I consider it unnecessary: preview it directly in the component store instead. Adding it to `seex` would take up interface space and memory.
+> 1. SeEx will not add its own native `3D` renderer. The Preview tab embeds LCSC's own web preview (SVG + WebGL), so the pin/pad/3D panes and their interactions are exactly the browser's implementation.
 > 2. The GUI framework will not be replaced in the short term unless a better framework becomes available.
 
 <table>

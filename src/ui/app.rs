@@ -174,6 +174,9 @@ pub struct SeexUi {
     /// embedded browser could not start, if it could not.
     pub web_preview_id: Option<String>,
     pub web_preview_error: Option<String>,
+    /// Warms the embedded browser on the default id shortly after start-up.
+    web_preloaded: bool,
+    started_at: Instant,
 }
 
 pub fn app_title() -> String {
@@ -399,6 +402,8 @@ impl SeexUi {
             mono_family,
             web_preview_id: None,
             web_preview_error: None,
+            web_preloaded: false,
+            started_at: Instant::now(),
         }
     }
 
@@ -974,6 +979,19 @@ impl SeexUi {
 
 impl Render for SeexUi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.web_preloaded
+            && self.page != Page::Preview
+            && self.started_at.elapsed() >= Duration::from_millis(400)
+        {
+            self.web_preloaded = true;
+            let bounds = crate::ui::pages::web_preview::preview_bounds(window);
+            let _ = crate::ui::webview::preload(
+                window,
+                crate::ui::pages::web_preview::DEFAULT_PREVIEW_ID,
+                bounds,
+            );
+        }
+
         div()
             .flex()
             .flex_col()

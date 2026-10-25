@@ -9,6 +9,22 @@ use gpui_kit::*;
 use crate::ui::app::{InputSlot, SeexUi};
 use crate::ui::{components, locale, theme, webview};
 
+pub(crate) const DEFAULT_PREVIEW_ID: &str = "C2766246";
+
+/// Where the embedded browser sits: under the 52px ID row, above the 52px
+/// status bar and the central bottom padding, inside the 24px side padding.
+pub(crate) fn preview_bounds(window: &Window) -> Bounds<Pixels> {
+    let window_bounds = window.bounds();
+    let top = 64.0 + 18.0 + 52.0 + 10.0;
+    Bounds::new(
+        point(px(24.0), px(top)),
+        size(
+            px((window_bounds.size.width.as_f32() - 48.0).max(320.0)),
+            px((window_bounds.size.height.as_f32() - top - 52.0 - 18.0).max(240.0)),
+        ),
+    )
+}
+
 fn normalize_lcsc_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_ascii_uppercase();
     let digits = trimmed.strip_prefix('C')?;
@@ -28,24 +44,13 @@ impl SeexUi {
 
         let id = self.web_preview_id.clone().unwrap_or_else(|| {
             let raw = self.input_value(InputSlot::PreviewId, cx);
-            normalize_lcsc_id(&raw).unwrap_or_else(|| "C2766246".to_string())
+            normalize_lcsc_id(&raw).unwrap_or_else(|| DEFAULT_PREVIEW_ID.to_string())
         });
         if self.web_preview_id.is_none() {
             self.web_preview_id = Some(id.clone());
         }
 
-        // The header row is 52 logical px tall, directly under the 64px top bar
-        // and the 18px central padding. The WebView starts below it and ends
-        // above the 52px status bar and the bottom padding.
-        let window_bounds = window.bounds();
-        let top = 64.0 + 18.0 + 52.0 + 10.0;
-        let web_bounds = Bounds::new(
-            point(px(24.0), px(top)),
-            size(
-                px((window_bounds.size.width.as_f32() - 48.0).max(320.0)),
-                px((window_bounds.size.height.as_f32() - top - 52.0 - 18.0).max(240.0)),
-            ),
-        );
+        let web_bounds = preview_bounds(window);
         if self.web_preview_error.is_none() {
             if let Some(error) = webview::last_error() {
                 self.web_preview_error = Some(error);
@@ -57,24 +62,7 @@ impl SeexUi {
             }
         }
 
-        let status = if let Some(error) = &self.web_preview_error {
-            div()
-                .flex_1()
-                .text_size(px(13.0))
-                .text_color(theme::danger())
-                .child(error.clone())
-        } else {
-            div()
-                .flex_1()
-                .text_size(px(13.0))
-                .text_color(theme::muted())
-                .child(locale::t(
-                    "The browser's own preview implementation, embedded.",
-                    "内嵌浏览器自己的预览实现。",
-                ))
-        };
-
-        let header = div()
+        let mut header = div()
             .flex()
             .flex_row()
             .items_center()
@@ -103,22 +91,17 @@ impl SeexUi {
                     }
                     cx.notify();
                 }),
-            ))
-            .child(status);
-
-        let body = div()
-            .flex_1()
-            .w_full()
-            .min_h(px(0.0))
-            .child(
+            ));
+        if let Some(error) = self.web_preview_error.clone() {
+            header = header.child(
                 div()
                     .text_size(px(13.0))
-                    .text_color(theme::muted())
-                    .child(locale::t(
-                        "The embedded browser opens the LCSC page and keeps its preview dialog.",
-                        "内嵌浏览器会打开立创页面并保留其预览弹窗。",
-                    )),
+                    .text_color(theme::danger())
+                    .child(error),
             );
+        }
+
+        let body = div().flex_1().w_full().min_h(px(0.0));
 
         div()
             .flex()

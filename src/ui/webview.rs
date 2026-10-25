@@ -170,6 +170,7 @@ mod platform {
         Show {
             id: String,
             bounds: PixelBounds,
+            visible: bool,
         },
         Reload(String),
         Hide,
@@ -312,6 +313,7 @@ mod platform {
         app: isize,
         initial_id: String,
         initial_bounds: PixelBounds,
+        initial_visible: bool,
         receiver: Receiver<Command>,
     ) {
         let app = app as HWND;
@@ -325,7 +327,7 @@ mod platform {
 
         let mut current_id = initial_id.clone();
         let mut bounds = initial_bounds;
-        let mut visible = true;
+        let mut visible = initial_visible;
         let mut last_position = (0, 0);
         let mut last_follow = Instant::now();
         let ready = Arc::new(AtomicBool::new(false));
@@ -372,9 +374,9 @@ mod platform {
             while let Ok(command) = receiver.try_recv() {
                 handled = true;
                 match command {
-                    Command::Show { id, bounds: next } => {
+                    Command::Show { id, bounds: next, visible: next_visible } => {
                         bounds = next;
-                        visible = true;
+                        visible = next_visible;
                         if let Some(webview) = webview.as_ref() {
                             if current_id != id {
                                 current_id = id;
@@ -487,7 +489,7 @@ mod platform {
         }
     }
 
-    fn ensure_thread(app: isize, id: String, bounds: PixelBounds) {
+    fn ensure_thread(app: isize, id: String, bounds: PixelBounds, visible: bool) {
         let first = CHANNEL.get().is_none();
         if first {
             let (sender, receiver) = mpsc::channel::<Command>();
@@ -496,7 +498,7 @@ mod platform {
             let run_bounds = bounds.clone();
             let spawned = thread::Builder::new()
                 .name("seex-webview".to_string())
-                .spawn(move || run(app, run_id, run_bounds, receiver));
+                .spawn(move || run(app, run_id, run_bounds, visible, receiver));
             if spawned.is_err() {
                 set_error(Some(
                     "could not start the embedded browser thread".to_string(),
@@ -505,7 +507,11 @@ mod platform {
             return;
         }
         if let Some(sender) = CHANNEL.get() {
-            let _ = sender.send(Command::Show { id, bounds });
+            let _ = sender.send(Command::Show {
+                id,
+                bounds,
+                visible,
+            });
         }
     }
 
@@ -513,7 +519,21 @@ mod platform {
         let hwnd = app_hwnd(window)?;
         let scale = window.scale_factor();
         let bounds = pixel_bounds(bounds, scale);
-        ensure_thread(hwnd, id.to_string(), bounds);
+        ensure_thread(hwnd, id.to_string(), bounds, true);
+        Ok(())
+    }
+
+    /// Warm WebView2 and the default preview while the user is still on
+    /// another page, so the first visit to the Preview tab can show the
+    /// already-loaded dialog instead of paying the cold-start cost there.
+    pub fn preload(window: &mut Window, id: &str, bounds: Bounds<Pixels>) -> Result<(), String> {
+        if CHANNEL.get().is_some() {
+            return Ok(());
+        }
+        let hwnd = app_hwnd(window)?;
+        let scale = window.scale_factor();
+        let bounds = pixel_bounds(bounds, scale);
+        ensure_thread(hwnd, id.to_string(), bounds, false);
         Ok(())
     }
 
@@ -543,6 +563,14 @@ mod platform {
         Err("The embedded web preview is available on Windows only.".to_string())
     }
 
+    pub fn preload(
+        _window: &mut Window,
+        _id: &str,
+        _bounds: Bounds<Pixels>,
+    ) -> Result<(), String> {
+        Err("The embedded web preview is available on Windows only.".to_string())
+    }
+
     pub fn hide() {}
 
     pub fn last_error() -> Option<String> {
@@ -550,4 +578,4 @@ mod platform {
     }
 }
 
-pub use platform::{hide, last_error, load, show};
+pub use platform::{hide, last_error, load, preload, show};

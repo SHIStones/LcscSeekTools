@@ -32,7 +32,8 @@ mod platform {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
-        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SetWindowPos, ShowWindow, TranslateMessage,
+        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowPos, ShowWindow,
+        TranslateMessage,
         CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE,
         SWP_NOACTIVATE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
@@ -298,7 +299,7 @@ mod platform {
         let (origin_x, origin_y) = client_origin(app)?;
         let host = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW,
                 class_name.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP,
@@ -471,7 +472,7 @@ mod platform {
             if should_show != host_visible {
                 host_visible = should_show;
                 unsafe {
-                    ShowWindow(host, if should_show { SW_SHOW } else { SW_HIDE });
+                    ShowWindow(host, if should_show { SW_SHOWNOACTIVATE } else { SW_HIDE });
                 }
             }
 

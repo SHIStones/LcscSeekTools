@@ -348,8 +348,8 @@ pub fn run() {
         if let Err(error) = opened {
             eprintln!("SeEx: could not open its window: {error}");
         } else {
-            // egui opened always-on-top; keep that as the starting state.
-            set_always_on_top(true);
+            // A normal window by default; always-on-top is opt-in via PIN.
+            set_always_on_top(false);
             round_window_corners();
         }
 
@@ -460,7 +460,7 @@ impl SeexUi {
             donation_code,
             donation_aspect,
             page: Page::Monitor,
-            pin_on_top: true,
+            pin_on_top: false,
             show_matched: true,
             show_history: true,
             match_quick: true,

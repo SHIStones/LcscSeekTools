@@ -1,0 +1,505 @@
+//! The Web tab's embedded copy of the LCEDA preview dialog.
+//!
+//! The dialog is not reimplemented here. A child WebView2 loads the LCSC
+//! product page, opens its own "数据手册" modal and trims it down to the three
+//! preview columns, so the SVG viewer and the WebGL 3D engine are exactly the
+//! code the browser runs.
+//!
+//! WebView2 insists on being created together with a message loop. Running that
+//! loop on GPUI's UI thread would re-enter GPUI while it is rendering, so the
+//! WebView lives on a small dedicated thread with its own owned popup window;
+//! that window follows the main window and is hidden whenever the Web tab is
+//! not active.
+
+#[cfg(windows)]
+mod platform {
+    use std::num::NonZeroIsize;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::{Mutex, OnceLock};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::{Bounds, Pixels, Window};
+    use raw_window_handle::{
+        HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+    };
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        ClientToScreen, COLOR_WINDOW, HBRUSH, UpdateWindow,
+    };
+    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
+        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SetWindowPos, ShowWindow, TranslateMessage,
+        CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE,
+        SWP_NOACTIVATE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
+
+    const CLASS_NAME: &str = "SeExWebPreviewHost";
+
+    /// Finds the public product page's own "数据手册" button, opens its dialog
+    /// and keeps only the pin / pad / 3D columns visible, centered and scaled
+    /// to the available viewport.
+    const PREVIEW_SCRIPT: &str = r##"
+    (() => {
+      if (window.__seexPreviewInstalled) return;
+      window.__seexPreviewInstalled = true;
+
+      const styleDialog = (dialog) => {
+        const row = Array.from(dialog.children).find(
+          (node) => node.querySelector && node.querySelector('#containerId')
+        );
+        if (!row) return false;
+
+        document.documentElement.style.overflow = 'hidden';
+        document.body.style.overflow = 'hidden';
+        document.body.style.background = '#ffffff';
+        for (const child of Array.from(document.body.children)) {
+          if (child !== dialog) child.style.display = 'none';
+        }
+        for (const child of Array.from(dialog.children)) {
+          child.style.display = child === row ? 'flex' : 'none';
+        }
+
+        row.style.margin = '0';
+        row.style.width = 'auto';
+        row.style.alignItems = 'center';
+        row.style.justifyContent = 'center';
+        row.style.gap = '20px';
+        for (const column of Array.from(row.children)) {
+          column.style.flex = '0 0 auto';
+        }
+
+        dialog.style.position = 'fixed';
+        dialog.style.left = '50%';
+        dialog.style.top = '50%';
+        dialog.style.width = 'auto';
+        dialog.style.height = 'auto';
+        dialog.style.maxWidth = 'none';
+        dialog.style.maxHeight = 'none';
+        dialog.style.margin = '0';
+        dialog.style.padding = '0';
+        dialog.style.border = '0';
+        dialog.style.borderRadius = '0';
+        dialog.style.boxShadow = 'none';
+        dialog.style.background = '#ffffff';
+        dialog.style.overflow = 'hidden';
+        dialog.style.display = 'flex';
+        dialog.style.alignItems = 'center';
+        dialog.style.justifyContent = 'center';
+        dialog.style.zIndex = '2147483647';
+
+        const scale = Math.min(
+          (window.innerWidth - 24) / 760,
+          (window.innerHeight - 24) / 470,
+          1.45
+        );
+        dialog.style.transform = `translate(-50%, -50%) scale(${scale})`;
+        return true;
+      };
+
+      const install = () => {
+        const dialog = document.querySelector('[role="dialog"][data-state="open"]');
+        if (!dialog) {
+          const button =
+            document.querySelector('#item-pdf') ||
+            Array.from(document.querySelectorAll('button')).find(
+              (node) => (node.textContent || '').trim() === '数据手册'
+            );
+          if (button) button.click();
+          return;
+        }
+        styleDialog(dialog);
+      };
+
+      install();
+      setInterval(install, 300);
+    })();
+    "##;
+
+    #[derive(Clone, Debug)]
+    struct PixelBounds {
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    }
+
+    enum Command {
+        Show {
+            id: String,
+            bounds: PixelBounds,
+        },
+        Reload(String),
+        Hide,
+    }
+
+    static CHANNEL: OnceLock<Sender<Command>> = OnceLock::new();
+    static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+    fn set_error(message: Option<String>) {
+        if let Ok(mut slot) = LAST_ERROR.lock() {
+            *slot = message;
+        }
+    }
+
+    pub fn last_error() -> Option<String> {
+        LAST_ERROR.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn resolve_page_url(id: &str) -> Result<String, String> {
+        crate::lceda::resolve_item_page_url_blocking(id)
+            .map_err(|error| format!("could not resolve the LCSC product page: {error}"))
+    }
+
+    fn app_hwnd(window: &Window) -> Result<isize, String> {
+        let handle =
+            HasWindowHandle::window_handle(window).map_err(|error| format!("{error:?}"))?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
+            _ => Err("the application window is not a Win32 window".to_string()),
+        }
+    }
+
+    fn pixel_bounds(bounds: Bounds<Pixels>, scale: f32) -> PixelBounds {
+        PixelBounds {
+            x: (bounds.origin.x.as_f32() * scale).round() as i32,
+            y: (bounds.origin.y.as_f32() * scale).round() as i32,
+            width: (bounds.size.width.as_f32() * scale).round().max(1.0) as i32,
+            height: (bounds.size.height.as_f32() * scale).round().max(1.0) as i32,
+        }
+    }
+
+    fn client_origin(app: HWND) -> Option<(i32, i32)> {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut point = POINT { x: 0, y: 0 };
+        let ok = unsafe { GetClientRect(app, &mut rect) };
+        if ok == 0 {
+            return None;
+        }
+        let ok = unsafe { ClientToScreen(app, &mut point) };
+        if ok == 0 {
+            return None;
+        }
+        Some((point.x, point.y))
+    }
+
+    fn app_is_topmost(app: HWND) -> bool {
+        let style = unsafe { GetWindowLongPtrW(app, GWL_EXSTYLE) };
+        style & (WS_EX_TOPMOST as isize) != 0
+    }
+
+    fn z_order(app: HWND) -> HWND {
+        if app_is_topmost(app) {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        }
+    }
+
+    fn physical_rect(width: i32, height: i32) -> wry::Rect {
+        wry::Rect {
+            position: Position::Physical(PhysicalPosition::new(0, 0)),
+            size: Size::Physical(PhysicalSize::new(
+                width.max(1) as u32,
+                height.max(1) as u32,
+            )),
+        }
+    }
+
+    struct RawWindow(isize);
+
+    impl HasWindowHandle for RawWindow {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let handle = Win32WindowHandle::new(
+                NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?,
+            );
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
+        }
+    }
+
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+
+    fn utf16(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn create_host(app: HWND, bounds: &PixelBounds) -> Option<HWND> {
+        let class_name = utf16(CLASS_NAME);
+        let title = utf16("SeEx Web preview");
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        if instance.is_null() {
+            return None;
+        }
+
+        let mut class = unsafe { std::mem::zeroed::<WNDCLASSW>() };
+        class.style = CS_HREDRAW | CS_VREDRAW;
+        class.lpfnWndProc = Some(window_proc);
+        class.hInstance = instance;
+        class.hbrBackground = (COLOR_WINDOW + 1) as HBRUSH;
+        class.lpszClassName = class_name.as_ptr();
+        unsafe {
+            RegisterClassW(&class);
+        }
+
+        let (origin_x, origin_y) = client_origin(app)?;
+        let host = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                origin_x + bounds.x,
+                origin_y + bounds.y,
+                bounds.width,
+                bounds.height,
+                app,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null_mut(),
+            )
+        };
+        if host.is_null() {
+            return None;
+        }
+        unsafe {
+            ShowWindow(host, SW_SHOW);
+            UpdateWindow(host);
+        }
+        Some(host)
+    }
+
+    fn run(
+        app: isize,
+        initial_id: String,
+        initial_bounds: PixelBounds,
+        receiver: Receiver<Command>,
+    ) {
+        let app = app as HWND;
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        }
+        let Some(host) = create_host(app, &initial_bounds) else {
+            set_error(Some("could not create the embedded browser window".to_string()));
+            return;
+        };
+
+        let mut current_id = initial_id.clone();
+        let mut bounds = initial_bounds;
+        let mut visible = true;
+        let mut last_position = (0, 0);
+        let mut last_follow = Instant::now();
+        let mut last_app_topmost = app_is_topmost(app);
+
+        let initial_url = match resolve_page_url(&initial_id) {
+            Ok(url) => {
+                set_error(None);
+                url
+            }
+            Err(error) => {
+                set_error(Some(error));
+                "about:blank".to_string()
+            }
+        };
+
+        let webview = match wry::WebViewBuilder::new()
+            .with_url(initial_url)
+            .with_bounds(physical_rect(bounds.width, bounds.height))
+            .with_initialization_script(PREVIEW_SCRIPT)
+            .with_devtools(cfg!(debug_assertions))
+            .build_as_child(&RawWindow(host as isize))
+        {
+            Ok(webview) => {
+                set_error(None);
+                Some(webview)
+            }
+            Err(error) => {
+                set_error(Some(error.to_string()));
+                None
+            }
+        };
+
+        let mut message = unsafe { std::mem::zeroed::<MSG>() };
+        loop {
+            let mut handled = false;
+            while let Ok(command) = receiver.try_recv() {
+                handled = true;
+                match command {
+                    Command::Show { id, bounds: next } => {
+                        bounds = next;
+                        visible = true;
+                        if let Some(webview) = webview.as_ref() {
+                            if current_id != id {
+                                current_id = id;
+                                match resolve_page_url(&current_id) {
+                                    Ok(url) => {
+                                        set_error(None);
+                                        let _ = webview.load_url(&url);
+                                    }
+                                    Err(error) => set_error(Some(error)),
+                                }
+                            }
+                            let _ = webview.set_bounds(physical_rect(bounds.width, bounds.height));
+                        }
+                        if let Some((origin_x, origin_y)) = client_origin(app) {
+                            let x = origin_x + bounds.x;
+                            let y = origin_y + bounds.y;
+                            last_position = (x, y);
+                            last_app_topmost = app_is_topmost(app);
+                            unsafe {
+                                SetWindowPos(
+                                    host,
+                                    z_order(app),
+                                    x,
+                                    y,
+                                    bounds.width,
+                                    bounds.height,
+                                    SWP_NOACTIVATE,
+                                );
+                                ShowWindow(host, SW_SHOW);
+                            }
+                        }
+                    }
+                    Command::Reload(id) => {
+                        current_id = id;
+                        if let Some(webview) = webview.as_ref() {
+                            match resolve_page_url(&current_id) {
+                                Ok(url) => {
+                                    set_error(None);
+                                    let _ = webview.load_url(&url);
+                                }
+                                Err(error) => set_error(Some(error)),
+                            }
+                        }
+                    }
+                    Command::Hide => {
+                        visible = false;
+                        unsafe {
+                            ShowWindow(host, SW_HIDE);
+                        }
+                    }
+                }
+            }
+
+            while unsafe {
+                PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE)
+            } != 0
+            {
+                unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+
+            if visible && last_follow.elapsed() >= Duration::from_millis(120) {
+                last_follow = Instant::now();
+                if let Some((origin_x, origin_y)) = client_origin(app) {
+                    let next = (origin_x + bounds.x, origin_y + bounds.y);
+                    let app_topmost = app_is_topmost(app);
+                    if next != last_position || app_topmost != last_app_topmost {
+                        last_position = next;
+                        last_app_topmost = app_topmost;
+                        let after = if app_topmost {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        };
+                        unsafe {
+                            SetWindowPos(
+                                host,
+                                after,
+                                next.0,
+                                next.1,
+                                bounds.width,
+                                bounds.height,
+                                SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                }
+            }
+
+            if !handled {
+                thread::sleep(Duration::from_millis(8));
+            }
+        }
+    }
+
+    fn ensure_thread(app: isize, id: String, bounds: PixelBounds) {
+        let first = CHANNEL.get().is_none();
+        if first {
+            let (sender, receiver) = mpsc::channel::<Command>();
+            let _ = CHANNEL.set(sender);
+            let run_id = id.clone();
+            let run_bounds = bounds.clone();
+            let spawned = thread::Builder::new()
+                .name("seex-webview".to_string())
+                .spawn(move || run(app, run_id, run_bounds, receiver));
+            if spawned.is_err() {
+                set_error(Some(
+                    "could not start the embedded browser thread".to_string(),
+                ));
+            }
+            return;
+        }
+        if let Some(sender) = CHANNEL.get() {
+            let _ = sender.send(Command::Show { id, bounds });
+        }
+    }
+
+    pub fn show(window: &mut Window, id: &str, bounds: Bounds<Pixels>) -> Result<(), String> {
+        let hwnd = app_hwnd(window)?;
+        let scale = window.scale_factor();
+        let bounds = pixel_bounds(bounds, scale);
+        ensure_thread(hwnd, id.to_string(), bounds);
+        Ok(())
+    }
+
+    pub fn load(id: &str) -> Result<(), String> {
+        if let Some(sender) = CHANNEL.get() {
+            let _ = sender.send(Command::Reload(id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn hide() {
+        if let Some(sender) = CHANNEL.get() {
+            let _ = sender.send(Command::Hide);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use gpui_kit::{Bounds, Pixels, Window};
+
+    pub fn show(_window: &mut Window, _id: &str, _bounds: Bounds<Pixels>) -> Result<(), String> {
+        Err("The embedded web preview is available on Windows only.".to_string())
+    }
+
+    pub fn load(_id: &str) -> Result<(), String> {
+        Err("The embedded web preview is available on Windows only.".to_string())
+    }
+
+    pub fn hide() {}
+
+    pub fn last_error() -> Option<String> {
+        None
+    }
+}
+
+pub use platform::{hide, last_error, load, show};

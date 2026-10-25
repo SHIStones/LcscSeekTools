@@ -1,0 +1,6 @@
+flags = ["-Z", "embed-metadata=no"]
+
+
+[alias]
+br = "build --release"
+rr = "run --release"

@@ -123,7 +123,6 @@ pub struct SeexUi {
     pub state: Arc<Mutex<MonitorState>>,
     _monitor: MonitorHandle,
     pub page: Page,
-    pub pin_on_top: bool,
     pub show_matched: bool,
     pub show_history: bool,
     pub match_quick: bool,
@@ -180,40 +179,6 @@ pub struct SeexUi {
 pub fn app_title() -> String {
     "SeEx: seek and export".to_string()
 }
-
-/// Keeps the window above the others, the way the old `PIN` button did.
-///
-/// GPUI exposes no window-level API, so this reaches for the platform call on
-/// the window it finds by title, after checking that the window really belongs
-/// to this process.
-#[cfg(windows)]
-pub fn set_always_on_top(on_top: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE,
-        SWP_NOSIZE, SetWindowPos,
-    };
-
-    let title: Vec<u16> = app_title()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-    if hwnd.is_null() {
-        return;
-    }
-
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid != std::process::id() {
-        return;
-    }
-
-    let after = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
-}
-
-#[cfg(not(windows))]
-pub fn set_always_on_top(_on_top: bool) {}
 
 /// Rounds the window's corners the way Windows 11 and macOS do, by asking the
 /// compositor for the rounded preference. On older Windows the request is
@@ -307,8 +272,6 @@ pub fn run() {
         if let Err(error) = opened {
             eprintln!("SeEx: could not open its window: {error}");
         } else {
-            // A normal window by default; always-on-top is opt-in via PIN.
-            set_always_on_top(false);
             round_window_corners();
         }
 
@@ -398,7 +361,6 @@ impl SeexUi {
             state,
             _monitor: monitor,
             page: Page::Monitor,
-            pin_on_top: false,
             show_matched: true,
             show_history: true,
             match_quick: true,
@@ -824,7 +786,6 @@ impl SeexUi {
             .child(self.nav_item(Page::Preview, locale::t("Preview", "预览"), cx))
             .child(self.nav_item(Page::More, locale::t("More", "更多"), cx))
             .child(div().flex_1())
-            .child(self.pin_toggle(cx))
             .child(self.monitoring_label())
     }
 
@@ -838,26 +799,6 @@ impl SeexUi {
                 this.page = page;
                 cx.notify();
             }),
-        )
-        .into_any_element()
-    }
-
-    fn pin_toggle(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        components::hint(
-            components::top_bar_button(
-                "pin-toggle",
-                82.0,
-                locale::t("PIN", "置顶"),
-                self.pin_on_top,
-                cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                    this.pin_on_top = !this.pin_on_top;
-                    set_always_on_top(this.pin_on_top);
-                    cx.notify();
-                }),
-            ),
-            locale::t("Keep window on top", "窗口置顶"),
-            HintArea::StatusBar,
-            cx,
         )
         .into_any_element()
     }

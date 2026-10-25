@@ -31,11 +31,10 @@ mod platform {
     use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
         PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowPos, ShowWindow,
-        TranslateMessage,
-        CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE,
-        SWP_NOACTIVATE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+        TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SWP_NOACTIVATE, WNDCLASSW,
+        WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 
@@ -231,19 +230,6 @@ mod platform {
         Some((point.x, point.y))
     }
 
-    fn app_is_topmost(app: HWND) -> bool {
-        let style = unsafe { GetWindowLongPtrW(app, GWL_EXSTYLE) };
-        style & (WS_EX_TOPMOST as isize) != 0
-    }
-
-    fn z_order(app: HWND) -> HWND {
-        if app_is_topmost(app) {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
-        }
-    }
-
     fn physical_rect(width: i32, height: i32) -> wry::Rect {
         wry::Rect {
             position: Position::Physical(PhysicalPosition::new(0, 0)),
@@ -342,7 +328,6 @@ mod platform {
         let mut visible = true;
         let mut last_position = (0, 0);
         let mut last_follow = Instant::now();
-        let mut last_app_topmost = app_is_topmost(app);
         let ready = Arc::new(AtomicBool::new(false));
         let mut page_ready = false;
         let mut host_visible = false;
@@ -413,11 +398,10 @@ mod platform {
                             let x = origin_x + bounds.x;
                             let y = origin_y + bounds.y;
                             last_position = (x, y);
-                            last_app_topmost = app_is_topmost(app);
                             unsafe {
                                 SetWindowPos(
                                     host,
-                                    z_order(app),
+                                    std::ptr::null_mut(),
                                     x,
                                     y,
                                     bounds.width,
@@ -480,19 +464,12 @@ mod platform {
                 last_follow = Instant::now();
                 if let Some((origin_x, origin_y)) = client_origin(app) {
                     let next = (origin_x + bounds.x, origin_y + bounds.y);
-                    let app_topmost = app_is_topmost(app);
-                    if next != last_position || app_topmost != last_app_topmost {
+                    if next != last_position {
                         last_position = next;
-                        last_app_topmost = app_topmost;
-                        let after = if app_topmost {
-                            HWND_TOPMOST
-                        } else {
-                            HWND_NOTOPMOST
-                        };
                         unsafe {
                             SetWindowPos(
                                 host,
-                                after,
+                                std::ptr::null_mut(),
                                 next.0,
                                 next.1,
                                 bounds.width,

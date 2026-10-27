@@ -1,4 +1,4 @@
-//! SeEx: the clipboard monitor and EDA library exporter.
+//! SeEx: the EDA library exporter.
 //!
 //! The window is drawn with GPUI; everything under `src/ui/` is the front end,
 //! and the pipeline modules below do the EasyEDA/LCSC → KiCad/Altium work.
@@ -7,7 +7,6 @@
 
 mod altium;
 mod batch;
-mod bom;
 mod cli;
 mod config;
 mod easyeda;
@@ -17,6 +16,7 @@ mod extract;
 mod kicad;
 mod lceda;
 mod lcsc;
+mod libpkg;
 mod metadata;
 mod monitor;
 mod progress;

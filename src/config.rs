@@ -10,8 +10,6 @@ const CONFIG_FILENAME: &str = "export_config.json";
 pub struct AppConfig {
     #[serde(alias = "syft")]
     pub export: ExportConfig,
-    pub monitor: MonitorConfig,
-    pub theme: String,
     /// The saved Roman-script face; `None` keeps the platform's own UI face.
     pub latin_font: Option<String>,
     /// The Han face, used as the fallback for CJK characters.
@@ -22,26 +20,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             export: ExportConfig::default(),
-            monitor: MonitorConfig::default(),
-            theme: "ocean".to_string(),
             latin_font: None,
             han_font: None,
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MonitorConfig {
-    pub matched_save_path: String,
-    pub bom_language: String,
-}
-
-impl Default for MonitorConfig {
-    fn default() -> Self {
-        Self {
-            matched_save_path: String::new(),
-            bom_language: "chinese".to_string(),
         }
     }
 }
@@ -60,11 +40,13 @@ pub struct ExportConfig {
     pub continue_on_error: bool,
     pub lcsc_english: bool,
     pub force: bool,
-    #[serde(alias = "schematic_color")]
-    pub schematic_stroke_color: [u8; 3],
-    /// `None` is the "no colour" choice: the symbol body is exported without a
-    /// fill rather than painted in some default.
-    pub schematic_fill_color: Option<[u8; 3]>,
+    /// Export into an Altium integrated library package instead of loose files.
+    pub libpkg: bool,
+    /// Where a new package goes; empty falls back to the executable's folder.
+    pub libpkg_dir: String,
+    pub libpkg_name: String,
+    /// An existing `.LibPkg` to export into; empty means create one.
+    pub libpkg_existing: String,
 }
 
 impl Default for ExportConfig {
@@ -81,9 +63,10 @@ impl Default for ExportConfig {
             continue_on_error: false,
             lcsc_english: false,
             force: false,
-            // Preserve the existing Altium symbol colors as the initial choices.
-            schematic_stroke_color: [11, 56, 104],
-            schematic_fill_color: Some([255, 255, 224]),
+            libpkg: false,
+            libpkg_dir: String::new(),
+            libpkg_name: crate::libpkg::DEFAULT_PACKAGE_NAME.to_string(),
+            libpkg_existing: String::new(),
         }
     }
 }

@@ -13,18 +13,14 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::{Root, Theme as KitTheme, ThemeMode};
 use gpui_kit::*;
 
-use crate::config::{AppConfig, ExportConfig, MonitorConfig};
-use crate::monitor::{MonitorHandle, MonitorState};
+use crate::config::{AppConfig, ExportConfig};
+use crate::monitor::MonitorState;
 use crate::ui::locale::{self, Lang};
 use crate::ui::{components, fonts, theme};
-
-pub const PATTERN_QUICK: &str = "regex:(?m)^(C\\d{3,})$";
-pub const PATTERN_FULL: &str = "regex:编号[：:]\\s*(C\\d+)";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -33,19 +29,17 @@ pub enum Page {
     Export,
     /// The browser's own preview dialog, embedded in a WebView.
     Preview,
-    More,
 }
 
 /// Every text box the pages own, created the first time a page asks for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputSlot {
-    MatchedPath,
     ExportPath,
     LibraryName,
     Parallel,
-    StrokeHex,
-    FillHex,
-    PreviewId,
+    LibPkgDir,
+    LibPkgName,
+    LibPkgPath,
 }
 
 pub enum ManualImportStatus {
@@ -53,45 +47,11 @@ pub enum ManualImportStatus {
     NoIds,
 }
 
-/// The two schematic colours the Export settings can pick, named so the picker
-/// registry, the hex boxes and the exporter all agree on which is which.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ColorSlot {
-    Stroke,
-    Fill,
-}
-
-impl ColorSlot {
-    pub const ALL: [ColorSlot; 2] = [ColorSlot::Stroke, ColorSlot::Fill];
-
-    fn index(self) -> usize {
-        match self {
-            ColorSlot::Stroke => 0,
-            ColorSlot::Fill => 1,
-        }
-    }
-
-    /// The box beside the swatch, which shows and edits the same colour.
-    fn input_slot(self) -> InputSlot {
-        match self {
-            ColorSlot::Stroke => InputSlot::StrokeHex,
-            ColorSlot::Fill => InputSlot::FillHex,
-        }
-    }
-
-    /// The colour the slot carries, or `None` for the fill slot's "no colour".
-    fn color(self, ui: &SeexUi) -> Option<[u8; 3]> {
-        match self {
-            ColorSlot::Stroke => Some(ui.schematic_stroke_color),
-            ColorSlot::Fill => ui.schematic_fill_color,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum FileDialogKind {
-    SaveCsv,
-    PickFolder,
+    PickExportDir,
+    PickLibPkgDir,
+    PickLibPkgFile,
 }
 
 pub struct FileDialogResult {
@@ -121,27 +81,11 @@ pub enum HintArea {
 
 pub struct SeexUi {
     pub state: Arc<Mutex<MonitorState>>,
-    _monitor: MonitorHandle,
     pub page: Page,
     pub show_matched: bool,
     pub show_history: bool,
-    pub match_quick: bool,
-    pub match_full: bool,
     pub clear_confirm: bool,
     last_theme_check: Instant,
-    pub theme_preset: String,
-    pub schematic_stroke_color: [u8; 3],
-    /// `None` is the "no colour" fill: the symbol body keeps its outline and is
-    /// exported with a transparent area.
-    pub schematic_fill_color: Option<[u8; 3]>,
-    pub schematic_stroke_hex: String,
-    pub schematic_fill_hex: String,
-    /// One picker per schematic colour, created the first time the Export page
-    /// draws the swatch, so the constructor need not ask for a `Window`.
-    color_pickers: HashMap<ColorSlot, Entity<ColorPickerState>>,
-    /// Set when a hex box edits a colour. The picker cannot be told from there
-    /// (no `Window`), so the next render pushes the value into its sliders.
-    color_sync: [bool; 2],
     pub manual_import_text: String,
     pub manual_import_status: Option<ManualImportStatus>,
     /// The manual-import box on the Monitor page.
@@ -155,6 +99,10 @@ pub struct SeexUi {
     pub file_dialog_rx: Receiver<FileDialogResult>,
     pub file_dialog_running: bool,
     pub file_dialog_start_time: Option<Instant>,
+    /// Values a file dialog returned, waiting for a frame with a `Window` to be
+    /// written into their boxes. `tick` collects the dialog's answer but cannot
+    /// touch an `InputState`, which needs the window.
+    pending_input_values: Vec<(InputSlot, String)>,
     pub toast_state: ToastState,
     /// What the control under the pointer does, and where to show it.
     pub hover_hint: Option<(HintArea, SharedString)>,
@@ -170,13 +118,9 @@ pub struct SeexUi {
     pub han_fallbacks: FontFallbacks,
     /// The face used for timestamps and other monospaced text.
     pub mono_family: SharedString,
-    /// The Web tab's own copy of the online dialog: last id, and the reason the
-    /// embedded browser could not start, if it could not.
-    pub web_preview_id: Option<String>,
-    pub web_preview_error: Option<String>,
-    /// Warms the embedded browser on the default id shortly after start-up.
+    /// Warms the embedded browser on the first imported id, so the first visit
+    /// to the Preview tab can show the already-loaded dialog.
     web_preloaded: bool,
-    started_at: Instant,
 }
 
 pub fn app_title() -> String {
@@ -319,14 +263,11 @@ impl SeexUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let _ = window;
         let config = AppConfig::load();
-        theme::set_theme_index(theme::theme_index(&config.theme));
 
         let mut initial = MonitorState::new();
         apply_config_to_state(&config, &mut initial);
-        initial.set_keyword(build_keyword(true, true));
 
         let state = Arc::new(Mutex::new(initial));
-        let monitor = MonitorHandle::spawn(Arc::clone(&state));
         let (file_dialog_tx, file_dialog_rx) = mpsc::channel();
 
         let font_names = cx.text_system().all_font_names();
@@ -362,25 +303,11 @@ impl SeexUi {
 
         Self {
             state,
-            _monitor: monitor,
             page: Page::Monitor,
             show_matched: true,
             show_history: true,
-            match_quick: true,
-            match_full: true,
             clear_confirm: false,
             last_theme_check: Instant::now(),
-            theme_preset: theme::normalize_theme_name(&config.theme),
-            schematic_stroke_color: config.export.schematic_stroke_color,
-            schematic_fill_color: config.export.schematic_fill_color,
-            schematic_stroke_hex: color_to_hex(config.export.schematic_stroke_color),
-            schematic_fill_hex: config
-                .export
-                .schematic_fill_color
-                .map(color_to_hex)
-                .unwrap_or_default(),
-            color_pickers: HashMap::new(),
-            color_sync: [false; 2],
             manual_import_text: String::new(),
             manual_import_status: None,
             import_input,
@@ -391,6 +318,7 @@ impl SeexUi {
             file_dialog_rx,
             file_dialog_running: false,
             file_dialog_start_time: None,
+            pending_input_values: Vec::new(),
             toast_state: ToastState::default(),
             hover_hint: None,
             config_dirty: false,
@@ -400,10 +328,7 @@ impl SeexUi {
             font_latin,
             han_fallbacks,
             mono_family,
-            web_preview_id: None,
-            web_preview_error: None,
             web_preloaded: false,
-            started_at: Instant::now(),
         }
     }
 
@@ -446,125 +371,12 @@ impl SeexUi {
             .unwrap_or_default()
     }
 
-    /// The colour picker behind one of the two swatches, created on first use
-    /// for the same reason the text boxes are.
-    pub fn color_picker(
-        &mut self,
-        slot: ColorSlot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<ColorPickerState> {
-        if let Some(entity) = self.color_pickers.get(&slot) {
-            return entity.clone();
-        }
-        // "No colour" has no sliders of its own: the picker starts from black,
-        // which is only what the wheel shows until the user picks something.
-        let color = theme::hsla_of(slot.color(self).unwrap_or([0, 0, 0]));
-        let entity = cx.new(|cx| ColorPickerState::new(window, cx).default_value(color));
-        let subscription = cx.subscribe_in(
-            &entity,
-            window,
-            move |this, _picker, event: &ColorPickerEvent, window, cx| {
-                if let ColorPickerEvent::Change(Some(color)) = event {
-                    this.color_picked(slot, *color, window, cx);
-                }
-            },
-        );
-        self._input_subscriptions.push(subscription);
-        self.color_pickers.insert(slot, entity.clone());
-        entity
-    }
-
-    /// Folds a colour chosen in the picker back into the state the exporter
-    /// reads, the hex box beside the swatch, and the saved config.
-    fn color_picked(
-        &mut self,
-        slot: ColorSlot,
-        color: Hsla,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let rgb = theme::rgb_of(color);
-        match slot {
-            ColorSlot::Stroke => {
-                self.schematic_stroke_color = rgb;
-                self.schematic_stroke_hex = color_to_hex(rgb);
-            }
-            ColorSlot::Fill => {
-                self.schematic_fill_color = Some(rgb);
-                self.schematic_fill_hex = color_to_hex(rgb);
-            }
-        }
-        let hex = color_to_hex(rgb);
-        let input = self.input(slot.input_slot(), window, cx);
-        input.update(cx, |state, cx| state.set_value(hex, window, cx));
-        self.color_sync[slot.index()] = false;
-        self.mark_config_dirty();
-        cx.notify();
-    }
-
-    /// Picks the "no colour" candidate: the fill stops painting the symbol body
-    /// and the popup closes, the way a palette choice does.
-    pub fn clear_color(&mut self, slot: ColorSlot, window: &mut Window, cx: &mut Context<Self>) {
-        if slot == ColorSlot::Fill {
-            self.schematic_fill_color = None;
-            self.schematic_fill_hex = String::new();
-        }
-        let input = self.input(slot.input_slot(), window, cx);
-        input.update(cx, |state, cx| state.set_value("", window, cx));
-        if let Some(picker) = self.color_pickers.get(&slot).cloned() {
-            picker.update(cx, |state, cx| {
-                state.clear_value(window, cx);
-                state.set_open(false, cx);
-            });
-        }
-        self.color_sync[slot.index()] = false;
-        self.mark_config_dirty();
-        cx.notify();
-    }
-
-    /// Pushes a colour typed into a hex box into its picker. The slider drag is
-    /// the picker's own business, so this only runs for boxes the user edited.
-    pub fn sync_color_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for slot in ColorSlot::ALL {
-            if !self.color_sync[slot.index()] {
-                continue;
-            }
-            let Some(picker) = self.color_pickers.get(&slot).cloned() else {
-                continue;
-            };
-            let color = slot.color(self).map(theme::hsla_of);
-            picker.update(cx, |state, cx| match color {
-                Some(color) => state.set_value(color, window, cx),
-                None => state.clear_value(window, cx),
-            });
-            self.color_sync[slot.index()] = false;
-        }
-    }
-
-    /// Drops both picker popups, which the target switch does when it hides the
-    /// colour rows out from under an open popup.
-    pub fn close_color_pickers(&mut self, cx: &mut Context<Self>) {
-        for picker in self.color_pickers.values() {
-            picker.update(cx, |state, cx| state.set_open(false, cx));
-        }
-    }
-
-    /// The colour a swatch shows, or `None` for the fill's "no colour".
-    pub fn color_of(&self, slot: ColorSlot) -> Option<[u8; 3]> {
-        slot.color(self)
-    }
-
     fn input_seed(&self, slot: InputSlot) -> (&'static str, String) {
         let state = self.state.lock().ok();
         let field = |get: fn(&MonitorState) -> String| {
             state.as_ref().map(|state| get(state)).unwrap_or_default()
         };
         match slot {
-            InputSlot::MatchedPath => (
-                locale::t("BOM CSV file", "BOM CSV 文件"),
-                field(|state| state.matched_save_path.clone()),
-            ),
             InputSlot::ExportPath => (
                 locale::t("Export directory", "导出目录"),
                 field(|state| state.export_output_path.clone()),
@@ -577,12 +389,18 @@ impl SeexUi {
                 locale::t("Parallel jobs", "并行任务数"),
                 field(|state| state.export_parallel.to_string()),
             ),
-            InputSlot::StrokeHex => ("#RRGGBB", self.schematic_stroke_hex.clone()),
-            InputSlot::FillHex => (
-                locale::t("no colour", "无颜色"),
-                self.schematic_fill_hex.clone(),
+            InputSlot::LibPkgDir => (
+                locale::t("Package folder", "存放目录"),
+                field(|state| state.export_libpkg_dir.clone()),
             ),
-            InputSlot::PreviewId => ("C2766246", String::new()),
+            InputSlot::LibPkgName => (
+                locale::t("Package name", "器件库名称"),
+                field(|state| state.export_libpkg_name.clone()),
+            ),
+            InputSlot::LibPkgPath => (
+                locale::t("Leave empty to create a new package", "留空则新建"),
+                field(|state| state.export_libpkg_existing.clone()),
+            ),
         }
     }
 
@@ -590,11 +408,6 @@ impl SeexUi {
     fn input_changed(&mut self, slot: InputSlot, cx: &mut Context<Self>) {
         let value = self.input_value(slot, cx);
         match slot {
-            InputSlot::MatchedPath => {
-                if let Ok(mut state) = self.state.lock() {
-                    state.set_matched_save_path(crate::monitor::normalize_path_string(&value));
-                }
-            }
             InputSlot::ExportPath => {
                 if let Ok(mut state) = self.state.lock() {
                     state.export_output_path = crate::monitor::normalize_path_string(&value);
@@ -612,28 +425,20 @@ impl SeexUi {
                     }
                 }
             }
-            InputSlot::StrokeHex => {
-                if let Some(color) = parse_hex_color(&value) {
-                    self.schematic_stroke_color = color;
-                    self.schematic_stroke_hex = color_to_hex(color);
-                    self.color_sync[ColorSlot::Stroke.index()] = true;
+            InputSlot::LibPkgDir => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.set_export_libpkg_dir(value);
                 }
             }
-            InputSlot::FillHex => {
-                if let Some(color) = parse_hex_color(&value) {
-                    self.schematic_fill_color = Some(color);
-                    self.schematic_fill_hex = color_to_hex(color);
-                    self.color_sync[ColorSlot::Fill.index()] = true;
-                } else if value.trim().is_empty() {
-                    // An emptied box is the "no colour" choice written out.
-                    self.schematic_fill_color = None;
-                    self.schematic_fill_hex = String::new();
-                    self.color_sync[ColorSlot::Fill.index()] = true;
+            InputSlot::LibPkgName => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.set_export_libpkg_name(value);
                 }
             }
-            InputSlot::PreviewId => {
-                cx.notify();
-                return;
+            InputSlot::LibPkgPath => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.set_export_libpkg_existing(value);
+                }
             }
         }
         self.mark_config_dirty();
@@ -683,11 +488,12 @@ impl SeexUi {
         let sender = self.file_dialog_tx.clone();
         std::thread::spawn(move || {
             let path = match kind {
-                FileDialogKind::SaveCsv => rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .set_file_name("matched.csv")
-                    .save_file(),
-                FileDialogKind::PickFolder => rfd::FileDialog::new().pick_folder(),
+                FileDialogKind::PickExportDir | FileDialogKind::PickLibPkgDir => {
+                    rfd::FileDialog::new().pick_folder()
+                }
+                FileDialogKind::PickLibPkgFile => rfd::FileDialog::new()
+                    .add_filter("Altium Library Package", &["LibPkg", "libpkg"])
+                    .pick_file(),
             };
             let _ = sender.send(FileDialogResult { kind, path });
         });
@@ -706,14 +512,50 @@ impl SeexUi {
             self.file_dialog_running = false;
             self.file_dialog_start_time = None;
             if let Some(path) = result.path {
+                let path = crate::monitor::normalize_path_string(&path.to_string_lossy());
+                let mut updates: Vec<(InputSlot, String)> = Vec::new();
                 if let Ok(mut state) = self.state.lock() {
-                    let path = crate::monitor::normalize_path_string(&path.to_string_lossy());
                     match result.kind {
-                        FileDialogKind::SaveCsv => state.set_matched_save_path(path),
-                        FileDialogKind::PickFolder => state.set_export_output_path(path),
+                        FileDialogKind::PickExportDir => {
+                            state.set_export_output_path(path.clone());
+                            updates.push((InputSlot::ExportPath, path));
+                        }
+                        FileDialogKind::PickLibPkgDir => {
+                            state.set_export_libpkg_dir(path.clone());
+                            state.set_export_libpkg(true);
+                            updates.push((InputSlot::LibPkgDir, path));
+                        }
+                        FileDialogKind::PickLibPkgFile => {
+                            if let Some(parent) = std::path::Path::new(&path).parent() {
+                                let parent = crate::monitor::normalize_path_string(
+                                    &parent.to_string_lossy(),
+                                );
+                                state.set_export_libpkg_dir(parent.clone());
+                                updates.push((InputSlot::LibPkgDir, parent));
+                            }
+                            state.set_export_libpkg_existing(path.clone());
+                            state.set_export_libpkg(true);
+                            updates.push((InputSlot::LibPkgPath, path));
+                        }
                     }
                 }
+                // The boxes showing these paths have to be told too: they own
+                // the text the user reads, and a dialog answer is not typed into
+                // them.
+                self.pending_input_values.extend(updates);
                 self.mark_config_dirty();
+            }
+        }
+    }
+
+    /// Writes values a dialog returned into the boxes that display them.
+    fn apply_pending_input_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_input_values.is_empty() {
+            return;
+        }
+        for (slot, value) in std::mem::take(&mut self.pending_input_values) {
+            if let Some(input) = self.inputs.get(&slot).cloned() {
+                input.update(cx, |state, cx| state.set_value(value, window, cx));
             }
         }
     }
@@ -755,20 +597,10 @@ impl SeexUi {
         if let Ok(state) = self.state.lock() {
             snapshot_config(
                 &state,
-                self.theme_preset.clone(),
-                self.schematic_stroke_color,
-                self.schematic_fill_color,
                 self.font_latin_choice.clone(),
                 self.font_han_choice.clone(),
             )
             .save();
-        }
-    }
-
-    pub fn set_keyword_from_modes(&mut self) {
-        let keyword = build_keyword(self.match_quick, self.match_full);
-        if let Ok(mut state) = self.state.lock() {
-            state.set_keyword(keyword);
         }
     }
 
@@ -785,13 +617,10 @@ impl SeexUi {
             .bg(theme::surface())
             .border_b(px(1.0))
             .border_color(theme::border())
-            .child(self.nav_item(Page::Monitor, locale::t("Monitor", "监听"), cx))
+            .child(self.nav_item(Page::Monitor, locale::t("Import", "导入"), cx))
             .child(self.nav_item(Page::History, locale::t("History", "历史"), cx))
             .child(self.nav_item(Page::Export, locale::t("Export", "导出"), cx))
             .child(self.nav_item(Page::Preview, locale::t("Preview", "预览"), cx))
-            .child(self.nav_item(Page::More, locale::t("More", "更多"), cx))
-            .child(div().flex_1())
-            .child(self.monitoring_label())
     }
 
     fn nav_item(&mut self, page: Page, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
@@ -808,24 +637,6 @@ impl SeexUi {
         .into_any_element()
     }
 
-    fn monitoring_label(&self) -> AnyElement {
-        let monitoring = self
-            .state
-            .lock()
-            .map(|state| state.monitoring)
-            .unwrap_or(false);
-        let (label, color) = if monitoring {
-            (locale::t("● Listening", "● 监听中"), theme::success())
-        } else {
-            (locale::t("● Paused", "● 已暂停"), theme::danger())
-        };
-        div()
-            .text_size(px(theme::scaled_font(24.0)))
-            .text_color(color)
-            .child(label)
-            .into_any_element()
-    }
-
     fn central(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page != Page::Preview {
             crate::ui::webview::hide();
@@ -835,7 +646,6 @@ impl SeexUi {
             Page::History => self.history_page(cx),
             Page::Export => self.export_page(window, cx),
             Page::Preview => self.web_preview_page(window, cx),
-            Page::More => self.more_page(cx),
         };
 
         // A flex column, not the block default: a page that fills the space it
@@ -979,17 +789,22 @@ impl SeexUi {
 
 impl Render for SeexUi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.web_preloaded
-            && self.page != Page::Preview
-            && self.started_at.elapsed() >= Duration::from_millis(400)
-        {
-            self.web_preloaded = true;
-            let bounds = crate::ui::pages::web_preview::preview_bounds(window);
-            let _ = crate::ui::webview::preload(
-                window,
-                crate::ui::pages::web_preview::DEFAULT_PREVIEW_ID,
-                bounds,
-            );
+        self.apply_pending_input_values(window, cx);
+
+        // Warm the browser as soon as there is something to preview, so the
+        // first visit to the tab shows the loaded dialog rather than a blank
+        // child window.
+        if !self.web_preloaded && self.page != Page::Preview {
+            let latest = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| state.latest_imported.clone());
+            if let Some(id) = latest {
+                self.web_preloaded = true;
+                let bounds = crate::ui::pages::web_preview::preview_bounds(window);
+                let _ = crate::ui::webview::preload(window, &id, bounds);
+            }
         }
 
         div()
@@ -1019,15 +834,16 @@ pub fn apply_config_to_state(config: &AppConfig, state: &mut MonitorState) {
     state.set_export_continue_on_error(config.export.continue_on_error);
     state.set_export_lcsc_english(config.export.lcsc_english);
     state.set_export_force(config.export.force);
-    state.set_matched_save_path(config.monitor.matched_save_path.clone());
-    state.set_bom_language(config.monitor.bom_language.clone());
+    state.set_export_libpkg(config.export.libpkg);
+    if !config.export.libpkg_dir.trim().is_empty() {
+        state.set_export_libpkg_dir(config.export.libpkg_dir.clone());
+    }
+    state.set_export_libpkg_name(config.export.libpkg_name.clone());
+    state.set_export_libpkg_existing(config.export.libpkg_existing.clone());
 }
 
 pub fn snapshot_config(
     state: &MonitorState,
-    theme: String,
-    schematic_stroke_color: [u8; 3],
-    schematic_fill_color: Option<[u8; 3]>,
     latin_font: Option<String>,
     han_font: Option<String>,
 ) -> AppConfig {
@@ -1044,44 +860,14 @@ pub fn snapshot_config(
             continue_on_error: state.export_continue_on_error,
             lcsc_english: state.export_lcsc_english,
             force: state.export_force,
-            schematic_stroke_color,
-            schematic_fill_color,
+            libpkg: state.export_libpkg,
+            libpkg_dir: state.export_libpkg_dir.clone(),
+            libpkg_name: state.export_libpkg_name.clone(),
+            libpkg_existing: state.export_libpkg_existing.clone(),
         },
-        monitor: MonitorConfig {
-            matched_save_path: state.matched_save_path.clone(),
-            bom_language: state.bom_language.clone(),
-        },
-        theme,
         latin_font,
         han_font,
     }
-}
-
-pub fn build_keyword(match_quick: bool, match_full: bool) -> String {
-    let mut parts = Vec::new();
-    if match_full {
-        parts.push(PATTERN_FULL);
-    }
-    if match_quick {
-        parts.push(PATTERN_QUICK);
-    }
-    parts.join("||")
-}
-
-pub fn color_to_hex(color: [u8; 3]) -> String {
-    format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2])
-}
-
-pub fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
-    let value = value.trim().strip_prefix('#').unwrap_or(value.trim());
-    if value.len() != 6 {
-        return None;
-    }
-    Some([
-        u8::from_str_radix(&value[0..2], 16).ok()?,
-        u8::from_str_radix(&value[2..4], 16).ok()?,
-        u8::from_str_radix(&value[4..6], 16).ok()?,
-    ])
 }
 
 pub fn copy_to_clipboard(text: &str) {

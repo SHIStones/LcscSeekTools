@@ -9,7 +9,7 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::*;
 
-use crate::ui::app::{ColorSlot, FileDialogKind, HintArea, InputSlot, SeexUi};
+use crate::ui::app::{FileDialogKind, HintArea, InputSlot, SeexUi};
 use crate::ui::locale::Lang;
 use crate::ui::{components, locale, theme};
 
@@ -349,8 +349,10 @@ impl SeexUi {
                 continue_on_error: state.export_continue_on_error,
                 lcsc_english: state.export_lcsc_english,
                 force: state.export_force,
-                schematic_stroke_color: self.schematic_stroke_color,
-                schematic_fill_color: self.schematic_fill_color,
+                libpkg_enabled: state.export_libpkg,
+                libpkg_dir: state.export_libpkg_dir.clone(),
+                libpkg_name: state.export_libpkg_name.clone(),
+                libpkg_existing: state.export_libpkg_existing.clone(),
             }
         };
         crate::exporter::spawn_export(std::sync::Arc::clone(&self.state), request);
@@ -377,15 +379,14 @@ impl SeexUi {
         let path_input = self.input(InputSlot::ExportPath, window, cx);
         let library_input = self.input(InputSlot::LibraryName, window, cx);
         let parallel_input = self.input(InputSlot::Parallel, window, cx);
-        let stroke_input = self.input(InputSlot::StrokeHex, window, cx);
-        let fill_input = self.input(InputSlot::FillHex, window, cx);
-        // The pickers behind the two swatches. A colour typed into a hex box is
-        // folded in here, where the `Window` the sliders need is available.
-        let stroke_picker = self.color_picker(ColorSlot::Stroke, window, cx);
-        let fill_picker = self.color_picker(ColorSlot::Fill, window, cx);
-        self.sync_color_pickers(window, cx);
-        stroke_picker.update(cx, |state, cx| state.sync_pending_value(window, cx));
-        fill_picker.update(cx, |state, cx| state.sync_pending_value(window, cx));
+        let libpkg_dir_input = self.input(InputSlot::LibPkgDir, window, cx);
+        let libpkg_name_input = self.input(InputSlot::LibPkgName, window, cx);
+        let libpkg_path_input = self.input(InputSlot::LibPkgPath, window, cx);
+        let libpkg = self
+            .state
+            .lock()
+            .map(|state| state.export_libpkg)
+            .unwrap_or(false);
 
         let target_row = div()
             .flex()
@@ -404,7 +405,6 @@ impl SeexUi {
                     if let Ok(mut state) = this.state.lock() {
                         state.set_export_target("altium".to_string());
                     }
-                    this.close_color_pickers(cx);
                     this.mark_config_dirty();
                     cx.notify();
                 }),
@@ -417,7 +417,6 @@ impl SeexUi {
                     if let Ok(mut state) = this.state.lock() {
                         state.set_export_target("kicad".to_string());
                     }
-                    this.close_color_pickers(cx);
                     this.mark_config_dirty();
                     cx.notify();
                 }),
@@ -584,8 +583,6 @@ impl SeexUi {
                         if let Ok(mut state) = this.state.lock() {
                             let english = !state.export_lcsc_english;
                             state.set_export_lcsc_english(english);
-                            state.bom_language =
-                                if english { "english" } else { "chinese" }.to_string();
                         }
                         this.mark_config_dirty();
                         cx.notify();
@@ -599,6 +596,33 @@ impl SeexUi {
                 cx,
             ));
 
+        // The package toggle lives with the other export options: a row of its
+        // own pushed the page past the window on a 900px-tall screen. A 3D run
+        // only downloads models, so it has no package to write into.
+        if target != "kicad" && mode != "3d" {
+            toggles = toggles.child(components::hint(
+                components::selectable(
+                    "toggle-libpkg",
+                    "LibPkg",
+                    libpkg,
+                    cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                        if let Ok(mut state) = this.state.lock() {
+                            let next = !state.export_libpkg;
+                            state.set_export_libpkg(next);
+                        }
+                        this.mark_config_dirty();
+                        cx.notify();
+                    }),
+                ),
+                locale::t(
+                    "LibPkg: export into an AD integrated library package",
+                    "集成库包：导出到 AD 的 .LibPkg，始终同时写入 SchLib 与 PcbLib",
+                ),
+                HintArea::ExportToggles,
+                cx,
+            ));
+        }
+
         let mut body = div()
             .flex()
             .flex_col()
@@ -610,46 +634,10 @@ impl SeexUi {
             ))
             .child(target_row);
 
-        if target != "kicad" {
-            // The fill can be "no colour", so its palette leads with the
-            // candidate for that; the stroke always has a colour.
-            let no_fill = components::none_color_candidate(
-                "sch-fill-none",
-                self.schematic_fill_color.is_none(),
-                cx.listener(|this, _event: &ClickEvent, window, cx| {
-                    this.clear_color(ColorSlot::Fill, window, cx);
-                }),
-            );
+        // The package folder replaces the export directory: a package export
+        // never writes to the plain output folder.
+        if !libpkg {
             body = body.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(components::color_setting(
-                        "sch-stroke-color",
-                        locale::t("SCH stroke color:", "原理图描边颜色:"),
-                        self.color_of(ColorSlot::Stroke),
-                        &stroke_picker,
-                        &stroke_input,
-                        None,
-                        cx,
-                    ))
-                    .child(components::color_setting(
-                        "sch-fill-color",
-                        locale::t("SCH fill color:", "原理图填充颜色:"),
-                        self.color_of(ColorSlot::Fill),
-                        &fill_picker,
-                        &fill_input,
-                        Some(no_fill),
-                        cx,
-                    )),
-            );
-        }
-
-        body = body
-            .child(
                 div()
                     .flex()
                     .flex_row()
@@ -665,11 +653,14 @@ impl SeexUi {
                         locale::t("Browse", "浏览"),
                         true,
                         cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                            this.start_file_dialog(FileDialogKind::PickFolder);
+                            this.start_file_dialog(FileDialogKind::PickExportDir);
                             cx.notify();
                         }),
                     )),
-            )
+            );
+        }
+
+        body = body
             .child(scope_row)
             .child(
                 div()
@@ -711,6 +702,76 @@ impl SeexUi {
                     .child(components::label_gutter())
                     .child(toggles),
             );
+
+        // The fields a package needs. Its toggle lives with the other export
+        // options; these two rows only exist while it is on, which keeps the
+        // page inside a 900px-tall window.
+        if target != "kicad" && mode != "3d" && libpkg {
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(components::fixed_label(locale::t(
+                            "Package folder:",
+                            "存放目录:",
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&libpkg_dir_input).h(px(30.0))),
+                        )
+                        .child(components::button(
+                            "browse-libpkg-dir",
+                            locale::t("Browse", "浏览"),
+                            true,
+                            cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                                this.start_file_dialog(FileDialogKind::PickLibPkgDir);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(BODY))
+                                .text_color(theme::muted())
+                                .child(locale::t("Name:", "名称:")),
+                        )
+                        .child(
+                            div()
+                                .w(px(220.0))
+                                .child(Input::new(&libpkg_name_input).h(px(30.0))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .w_full()
+                        .gap(px(12.0))
+                        .child(components::fixed_label(locale::t(
+                            "Existing .LibPkg:",
+                            "已有器件库:",
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&libpkg_path_input).h(px(30.0))),
+                        )
+                        .child(components::button(
+                            "browse-libpkg-file",
+                            locale::t("Browse", "浏览"),
+                            true,
+                            cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                                this.start_file_dialog(FileDialogKind::PickLibPkgFile);
+                                cx.notify();
+                            }),
+                        )),
+                );
+        }
 
         // The explanation for a toggle sits directly under the row, where it is
         // next to the button it describes and has room to be read in full.

@@ -1,10 +1,11 @@
-use arboard::Clipboard;
+//! The component ids the user has imported, and the settings the exporter reads.
+//!
+//! The list is filled by the Monitor page's manual import; nothing watches the
+//! clipboard any more, so this state only ever holds what was pasted in.
+
 use chrono::Local;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::Arc;
 
 use crate::extract::extract_lcsc_ids;
 
@@ -12,14 +13,6 @@ pub type ExportProgressCallback = Arc<dyn Fn(usize, usize, &str) + Send + Sync>;
 
 pub fn normalize_path_string(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-pub fn default_save_path(filename: &str) -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(filename)))
-        .map(|p| normalize_path_string(&p.to_string_lossy()))
-        .unwrap_or_else(|| filename.to_string())
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -39,12 +32,10 @@ pub struct ExportProgressState {
 }
 
 pub struct MonitorState {
-    pub last_content: String,
     pub history: Vec<(String, String)>,
     pub matched: Vec<MatchedEntry>,
-    pub keyword: String,
-    pub initialized: bool,
-    pub monitoring: bool,
+    /// The first id of the most recent import: what the Preview tab shows.
+    pub latest_imported: Option<String>,
     pub match_debug_log: Vec<String>,
     pub export_target: String,
     pub export_output_path: String,
@@ -60,21 +51,19 @@ pub struct MonitorState {
     pub export_continue_on_error: bool,
     pub export_lcsc_english: bool,
     pub export_force: bool,
-    pub matched_save_path: String,
-    pub bom_language: String,
-    pub bom_running: bool,
-    pub bom_last_result: Option<String>,
+    /// Integrated library package settings; only Altium exports read them.
+    pub export_libpkg: bool,
+    pub export_libpkg_dir: String,
+    pub export_libpkg_name: String,
+    pub export_libpkg_existing: String,
 }
 
 impl MonitorState {
     pub fn new() -> Self {
         Self {
-            last_content: String::new(),
             history: Vec::new(),
             matched: Vec::new(),
-            keyword: String::new(),
-            initialized: false,
-            monitoring: true,
+            latest_imported: None,
             match_debug_log: Vec::new(),
             export_target: "altium".to_string(),
             export_output_path: "export_export".to_string(),
@@ -90,10 +79,12 @@ impl MonitorState {
             export_continue_on_error: false,
             export_lcsc_english: false,
             export_force: false,
-            matched_save_path: default_save_path("matched.csv"),
-            bom_language: "chinese".to_string(),
-            bom_running: false,
-            bom_last_result: None,
+            export_libpkg: false,
+            export_libpkg_dir: normalize_path_string(
+                &crate::libpkg::default_directory().to_string_lossy(),
+            ),
+            export_libpkg_name: crate::libpkg::DEFAULT_PACKAGE_NAME.to_string(),
+            export_libpkg_existing: String::new(),
         }
     }
 
@@ -104,107 +95,24 @@ impl MonitorState {
         }
     }
 
-    pub fn set_keyword(&mut self, keyword: String) {
-        self.add_debug_log(format!("Keyword set: [{}]", &keyword));
-        self.keyword = keyword;
-        self.rematch_history();
-    }
-
-    fn rematch_history(&mut self) {
-        if self.keyword.is_empty() {
-            return;
-        }
-        let existing: HashSet<String> = self
-            .matched
-            .iter()
-            .map(|entry| entry.lcsc_id.clone())
-            .collect();
-        let mut new_matches: Vec<MatchedEntry> = Vec::new();
-        for (time, content) in &self.history {
-            for extracted in extract_lcsc_ids(content) {
-                if !existing.contains(&extracted)
-                    && !new_matches.iter().any(|entry| entry.lcsc_id == extracted)
-                {
-                    new_matches.push(MatchedEntry {
-                        lcsc_id: extracted,
-                        first_seen: time.clone(),
-                        last_seen: time.clone(),
-                        count: 1,
-                        source_text: content.clone(),
-                    });
-                }
-            }
-        }
-        if !new_matches.is_empty() {
-            let count = new_matches.len();
-            for item in new_matches.into_iter().rev() {
-                self.matched.insert(0, item);
-            }
-            if self.matched.len() > 100 {
-                self.matched.truncate(100);
-            }
-            self.add_debug_log(format!("Rematch: found {} new results from history", count));
-        }
-    }
-
-    pub fn process_clipboard_change(&mut self, content: String) -> bool {
-        if !self.monitoring {
-            return false;
-        }
-
-        let trimmed = content.trim().to_string();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        if !self.initialized {
-            // On initialization, check if content has IDs we care about
-            let extracted_ids = extract_lcsc_ids(&trimmed);
-            if !extracted_ids.is_empty() {
-                // Initialize and process this content since it has valid IDs
-                self.last_content = trimmed.clone();
-                self.initialized = true;
-                self.add_debug_log("Listener initialized with valid content".to_string());
-                self.record_import(trimmed, "Initial content");
-                return true;
-            } else {
-                // Just initialize without processing
-                self.last_content = trimmed;
-                self.initialized = true;
-                self.add_debug_log("Listener initialized".to_string());
-                return false;
-            }
-        }
-
-        // Check if content has changed
-        if trimmed == self.last_content {
-            return false;
-        }
-
-        // Update last_content and process
-        self.last_content = trimmed.clone();
-        self.record_import(trimmed, "New content");
-        true
-    }
-
-    /// Import text supplied explicitly by the user, independent of monitor state.
+    /// Import text the user pasted into the Monitor page.
+    ///
+    /// Every LCSC id in the text is collected; the text itself is kept as a
+    /// history entry so the user can see what they brought in and when.
     pub fn import_text(&mut self, content: String) -> bool {
         let trimmed = content.trim().to_string();
         if trimmed.is_empty() {
             return false;
         }
 
-        self.last_content = trimmed.clone();
-        self.initialized = true;
-        self.record_import(trimmed, "Manual import");
+        self.record_import(trimmed);
         true
     }
 
-    fn record_import(&mut self, trimmed: String, source: &str) {
+    fn record_import(&mut self, trimmed: String) {
         let timestamp = Local::now().format("%H:%M:%S").to_string();
         self.add_debug_log(format!(
-            "{}: {}",
-            source,
+            "Manual import: {}",
             trimmed.chars().take(50).collect::<String>()
         ));
 
@@ -214,6 +122,9 @@ impl MonitorState {
         }
 
         let extracted_ids = extract_lcsc_ids(&trimmed);
+        if let Some(first) = extracted_ids.first() {
+            self.latest_imported = Some(first.clone());
+        }
         if extracted_ids.is_empty() {
             self.add_debug_log("No match found".to_string());
         } else {
@@ -318,21 +229,20 @@ impl MonitorState {
         self.export_force = force;
     }
 
-    pub fn set_matched_save_path(&mut self, path: String) {
-        let trimmed = path.trim();
-        self.matched_save_path = if trimmed.is_empty() {
-            default_save_path("matched.csv")
-        } else {
-            normalize_path_string(trimmed)
-        };
+    pub fn set_export_libpkg(&mut self, enabled: bool) {
+        self.export_libpkg = enabled;
     }
 
-    pub fn set_bom_language(&mut self, language: String) {
-        self.bom_language = match language.trim().to_ascii_lowercase().as_str() {
-            "english" => "english".to_string(),
-            _ => "chinese".to_string(),
-        };
-        self.export_lcsc_english = self.bom_language == "english";
+    pub fn set_export_libpkg_dir(&mut self, path: String) {
+        self.export_libpkg_dir = normalize_path_string(path.trim());
+    }
+
+    pub fn set_export_libpkg_name(&mut self, name: String) {
+        self.export_libpkg_name = name.trim().to_string();
+    }
+
+    pub fn set_export_libpkg_existing(&mut self, path: String) {
+        self.export_libpkg_existing = normalize_path_string(path.trim());
     }
 
     pub fn delete_history(&mut self, index: usize) {
@@ -350,23 +260,15 @@ impl MonitorState {
     pub fn clear_all(&mut self) {
         self.history.clear();
         self.matched.clear();
-        // What is on the clipboard stays there, and the record of what has been
-        // imported is kept so the monitor recognises it and leaves the cleared
-        // lists alone. Forgetting that record was the original bug — everything
-        // came straight back. Arming a "skip the next read" instead was worse:
-        // if the user copied something new in the next instant, that new copy
-        // was the read that got skipped, and it was never imported at all.
-        self.initialized = true;
+        self.latest_imported = None;
         self.match_debug_log.clear();
         self.export_last_result = None;
         self.export_running = false;
         self.export_progress = None;
-        self.bom_last_result = None;
-        self.bom_running = false;
     }
 
     /// Drops the import history, leaving the matched ids alone: the history is
-    /// the log of what was on the clipboard, the matches are what the user keeps.
+    /// the log of what was imported, the matches are what the user keeps.
     pub fn clear_history(&mut self) {
         self.history.clear();
     }
@@ -380,73 +282,6 @@ impl MonitorState {
                 (!id.is_empty() && seen.insert(id.clone())).then_some(id)
             })
             .collect()
-    }
-}
-
-pub struct MonitorHandle {
-    stop: Arc<AtomicBool>,
-    poll_thread: Option<JoinHandle<()>>,
-}
-
-impl MonitorHandle {
-    pub fn spawn(state: Arc<Mutex<MonitorState>>) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let state_poll = Arc::clone(&state);
-        let stop_poll = Arc::clone(&stop);
-
-        let poll_thread = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(500));
-            let mut clipboard: Option<Clipboard> = None;
-            let mut consecutive_errors = 0u32;
-
-            while !stop_poll.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(300));
-
-                if clipboard.is_none() {
-                    clipboard = Clipboard::new().ok();
-                    if clipboard.is_none() {
-                        consecutive_errors += 1;
-                        // Exponential backoff on repeated failures
-                        if consecutive_errors > 3 {
-                            thread::sleep(Duration::from_millis(1000));
-                        }
-                        continue;
-                    }
-                }
-
-                if let Some(ref mut clip) = clipboard {
-                    match clip.get_text() {
-                        Ok(content) => {
-                            consecutive_errors = 0;
-                            if let Ok(mut s) = state_poll.lock() {
-                                s.process_clipboard_change(content);
-                            }
-                        }
-                        Err(_) => {
-                            consecutive_errors += 1;
-                            // Only reset clipboard handle after multiple consecutive errors
-                            if consecutive_errors > 5 {
-                                clipboard = None;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Self {
-            stop,
-            poll_thread: Some(poll_thread),
-        }
-    }
-}
-
-impl Drop for MonitorHandle {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.poll_thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -486,9 +321,8 @@ mod tests {
     }
 
     #[test]
-    fn manual_import_works_when_monitoring_is_paused() {
+    fn import_collects_every_id_in_the_pasted_text() {
         let mut state = MonitorState::new();
-        state.monitoring = false;
 
         assert!(
             state.import_text(
@@ -496,36 +330,66 @@ mod tests {
             )
         );
         assert_eq!(state.get_unique_ids(), vec!["C2927505", "C2040"]);
+        assert_eq!(state.history.len(), 1);
     }
 
     #[test]
-    fn clearing_leaves_the_lists_empty_and_keeps_capturing() {
+    fn importing_the_same_id_again_counts_it_without_duplicating() {
         let mut state = MonitorState::new();
 
-        assert!(state.process_clipboard_change("C2040".to_string()));
+        state.import_text("C2040".to_string());
+        state.import_text("C2040".to_string());
+
+        assert_eq!(state.get_unique_ids(), vec!["C2040"]);
+        assert_eq!(state.matched.len(), 1);
+        assert_eq!(state.matched[0].count, 2);
+    }
+
+    #[test]
+    fn the_latest_import_names_what_the_preview_shows() {
+        let mut state = MonitorState::new();
+        assert_eq!(state.latest_imported, None);
+
+        state.import_text("C2040".to_string());
+        assert_eq!(state.latest_imported.as_deref(), Some("C2040"));
+
+        // A later import takes over, even when it repeats a known id.
+        state.import_text("C4242 C2040".to_string());
+        assert_eq!(state.latest_imported.as_deref(), Some("C4242"));
+    }
+
+    #[test]
+    fn an_empty_import_changes_nothing() {
+        let mut state = MonitorState::new();
+
+        assert!(!state.import_text("   \n\t ".to_string()));
+        assert!(state.matched.is_empty());
+        assert!(state.history.is_empty());
+    }
+
+    #[test]
+    fn clearing_empties_the_lists_and_a_new_import_is_captured() {
+        let mut state = MonitorState::new();
+
+        state.import_text("C2040".to_string());
         assert_eq!(state.get_unique_ids(), vec!["C2040"]);
         assert_eq!(state.history.len(), 1);
 
         state.clear_all();
 
-        // The clipboard still holds what was cleared: polling it again must not
-        // bring it back.
-        assert!(!state.process_clipboard_change("C2040".to_string()));
-        assert!(state.matched.is_empty(), "matched must stay empty");
-        assert!(state.history.is_empty(), "history must stay empty");
+        assert!(state.matched.is_empty(), "matched must be empty");
+        assert!(state.history.is_empty(), "history must be empty");
+        assert_eq!(state.latest_imported, None, "nothing is left to preview");
 
-        // A copy made right after clearing is a new sighting and must be
-        // captured. Skipping the next read to make the clear stick swallowed
-        // exactly this one, which is why capturing appeared to stop.
-        assert!(state.process_clipboard_change("C4242".to_string()));
+        assert!(state.import_text("C4242".to_string()));
         assert_eq!(state.get_unique_ids(), vec!["C4242"]);
         assert_eq!(state.history.len(), 1);
     }
 
     #[test]
-    fn a_deleted_match_stays_deleted_until_the_clipboard_changes() {
+    fn a_deleted_match_comes_back_only_when_imported_again() {
         let mut state = MonitorState::new();
-        state.process_clipboard_change("C2040\nC4242".to_string());
+        state.import_text("C2040\nC4242".to_string());
         let matched = |state: &MonitorState, id: &str| {
             state.get_unique_ids().iter().any(|matched| matched == id)
         };
@@ -538,28 +402,21 @@ mod tests {
             .expect("C2040 was matched");
         state.delete_matched(index);
 
-        // The same clipboard is not read a second time, so the deletion holds.
-        assert!(!state.process_clipboard_change("C2040\nC4242".to_string()));
         assert!(!matched(&state, "C2040"), "the deleted id must stay gone");
         assert!(matched(&state, "C4242"));
 
-        // Copying it again is a new sighting, and that brings it back.
-        assert!(state.process_clipboard_change("C2040".to_string()));
+        state.import_text("C2040".to_string());
         assert!(matched(&state, "C2040"));
     }
 
     #[test]
     fn clearing_the_history_leaves_the_matched_ids_alone() {
         let mut state = MonitorState::new();
-        state.process_clipboard_change("C2040".to_string());
+        state.import_text("C2040".to_string());
 
         state.clear_history();
 
         assert!(state.history.is_empty());
         assert_eq!(state.get_unique_ids(), vec!["C2040"]);
-        assert!(
-            !state.process_clipboard_change("C2040".to_string()),
-            "the same clipboard is not imported twice"
-        );
     }
 }

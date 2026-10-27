@@ -5,5 +5,4 @@
 pub mod export;
 pub mod history;
 pub mod monitor;
-pub mod more;
 pub mod web_preview;

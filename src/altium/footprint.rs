@@ -421,7 +421,6 @@ pub fn build_pcblib_from_payload_with_model(
         resolve_component_height_mm(payload, component_name, model_3d.as_ref());
     let mut component = PcbComponent {
         name: component_name.to_string(),
-        description: resolve_footprint_description(payload, component_name),
         height_raw: raw_from_mm(component_height_mm),
         pads: Vec::new(),
         arcs: Vec::new(),
@@ -865,34 +864,6 @@ fn resolve_component_height_mm(
     }
 
     1.0
-}
-
-fn resolve_footprint_description(payload: &Value, component_name: &str) -> String {
-    let preferred = nested_string(payload, &["result", "description"])
-        .or_else(|| nested_string(payload, &["description"]))
-        .and_then(|text| normalize_footprint_description(&text));
-
-    preferred
-        .or_else(|| nested_string(payload, &["result", "display_title"]))
-        .or_else(|| nested_string(payload, &["display_title"]))
-        .or_else(|| nested_string(payload, &["result", "package"]))
-        .or_else(|| nested_string(payload, &["package"]))
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or_else(|| format!("Generated from EasyEDA footprint ({component_name})"))
-}
-
-fn normalize_footprint_description(text: &str) -> Option<String> {
-    let parts: Vec<String> = text
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join("; "))
-    }
 }
 
 fn try_parse_height_from_model_title(title: &str) -> Option<f64> {
@@ -1789,8 +1760,8 @@ fn mask_region_layers(layer_code: i32, hole_mm: f64) -> Vec<(u8, &'static str)> 
 mod tests {
     use super::{
         DEFAULT_CORNER_RADIUS_PERCENTAGE, ROUNDED_RECT_CORNER_SEGMENTS, RawPoint,
-        build_pcblib_from_payload, mask_region_layers, normalize_footprint_description,
-        parse_path_raw_points, rectangular_pad_outline,
+        build_pcblib_from_payload, mask_region_layers, parse_path_raw_points,
+        rectangular_pad_outline,
     };
     use crate::altium::pcblib::{
         LAYER_BOTTOM_SOLDER, LAYER_MECHANICAL_2, LAYER_MECHANICAL_9, LAYER_MULTI, LAYER_TOP,
@@ -2202,14 +2173,6 @@ mod tests {
             alignment_pads
                 .iter()
                 .any(|pad| pad.location.x == 1_137_850 && pad.location.y == 513_750)
-        );
-    }
-
-    #[test]
-    fn normalizes_semicolon_footprint_description() {
-        assert_eq!(
-            normalize_footprint_description(";UFQFPN-20(3x3);UFQFPN-20;UFQFPN-20_L3.0-W3.0-P0.50"),
-            Some("UFQFPN-20(3x3); UFQFPN-20; UFQFPN-20_L3.0-W3.0-P0.50".to_string())
         );
     }
 

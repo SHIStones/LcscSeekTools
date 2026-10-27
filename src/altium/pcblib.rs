@@ -72,7 +72,6 @@ impl Default for PcbLibrary {
 #[derive(Debug, Clone)]
 pub struct PcbComponent {
     pub name: String,
-    pub description: String,
     pub height_raw: i32,
     pub pads: Vec<PcbPad>,
     pub arcs: Vec<PcbArc>,
@@ -730,9 +729,6 @@ fn component_parameters_bytes(component: &PcbComponent) -> Vec<u8> {
     params.push("HEIGHT", component.height_raw.to_string());
     params.push("SEEX_AUTHOR", SEEX_AUTHOR);
     params.push("SEEX_PROJECT_URL", SEEX_PROJECT_URL);
-    if !component.description.trim().is_empty() {
-        params.push("DESCRIPTION", &component.description);
-    }
     writer.write_cstring_param_block(&params);
     writer.into_inner()
 }
@@ -1368,7 +1364,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("export_pcblib_{timestamp}.PcbLib"));
         let component = PcbComponent {
             name: "TEST/FOOTPRINT".to_string(),
-            description: "Generated".to_string(),
             height_raw: 100_000,
             pads: vec![PcbPad {
                 designator: "1".to_string(),
@@ -1585,7 +1580,6 @@ mod tests {
         let name_b = format!("{}2", "A".repeat(31));
         let make_component = |name: String| PcbComponent {
             name,
-            description: "Generated".to_string(),
             height_raw: 100_000,
             pads: vec![],
             arcs: vec![],

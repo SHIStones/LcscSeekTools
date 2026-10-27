@@ -1,4 +1,4 @@
-//! The History page: what the clipboard monitor has seen, newest first.
+//! The History page: what has been imported, newest first.
 //!
 //! Ported from `SeexApp::history_page` in `src/main.rs`: the same panel and the
 //! same per-row Copy/Delete pair. The list used to be pinned to 495px whatever

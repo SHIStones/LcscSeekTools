@@ -30,7 +30,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_all_lcsc_ids_from_mixed_clipboard_text() {
+    fn extracts_all_lcsc_ids_from_mixed_text() {
         let content = "C2040, lcsc.com/product-detail/X_C2927505.html\n编号: c25804 C2040";
         assert_eq!(
             extract_lcsc_ids(content),

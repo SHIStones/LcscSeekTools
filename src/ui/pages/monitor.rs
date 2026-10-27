@@ -1,15 +1,12 @@
-//! The Monitor page: match modes, manual import, the export-file panel, the
-//! action row, and the matched list.
+//! The Monitor page: manual import, the action row, and the matched list.
 //!
-//! Ported from `SeexApp::monitor_page` in `src/main.rs` with the same metrics:
-//! both panels sit at 267px, the matched list takes the height
-//! `list_height(ui, 0.24, 3, 54.0)` used to compute against a 900px window, and
-//! the columns are the same two-up split.
+//! The matched list takes the height `list_height(ui, 0.24, 3, 54.0)` used to
+//! compute against a 900px window.
 
-use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::input::Textarea;
 use gpui_kit::*;
 
-use crate::ui::app::{FileDialogKind, InputSlot, ManualImportStatus, SeexUi};
+use crate::ui::app::{ManualImportStatus, SeexUi};
 use crate::ui::{components, locale, theme};
 
 const MONITOR_PANEL_HEIGHT: f32 = 267.0;
@@ -24,64 +21,18 @@ fn v_space(height: f32) -> impl IntoElement {
 impl SeexUi {
     pub(crate) fn monitor_page(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .w_full()
-            .child(self.match_modes(cx))
-            .child(v_space(10.0))
-            .child(self.import_and_export_row(window, cx))
+            .child(self.manual_import_panel(cx))
             .child(v_space(10.0))
             .child(self.monitor_actions(cx))
             .child(v_space(10.0))
             .child(self.matched_list(cx))
-            .into_any_element()
-    }
-
-    fn match_modes(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.0))
-            .text_size(px(BODY))
-            .text_color(theme::text_color())
-            .child(locale::t("Match mode:", "匹配模式:"))
-            .child(components::selectable(
-                "match-quick",
-                locale::t("Quick ID", "快速 ID"),
-                self.match_quick,
-                cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                    this.match_quick = !this.match_quick;
-                    this.set_keyword_from_modes();
-                    cx.notify();
-                }),
-            ))
-            .child(components::selectable(
-                "match-full",
-                locale::t("Full Info", "完整信息"),
-                self.match_full,
-                cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                    this.match_full = !this.match_full;
-                    this.set_keyword_from_modes();
-                    cx.notify();
-                }),
-            ))
-            .into_any_element()
-    }
-
-    fn import_and_export_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_row()
-            .w_full()
-            .gap(px(18.0))
-            .child(div().flex_1().child(self.manual_import_panel(cx)))
-            .child(div().flex_1().child(self.export_files_panel(window, cx)))
             .into_any_element()
     }
 
@@ -152,97 +103,6 @@ impl SeexUi {
         components::section_with_min_height(MONITOR_PANEL_HEIGHT, body).into_any_element()
     }
 
-    fn export_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let bom_language = self
-            .state
-            .lock()
-            .map(|state| state.bom_language.clone())
-            .unwrap_or_default();
-        let path_input = self.input(InputSlot::MatchedPath, window, cx);
-
-        components::section_with_min_height(
-            MONITOR_PANEL_HEIGHT,
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .justify_between()
-                        .w_full()
-                        .gap(px(12.0))
-                        .child(components::section_header(
-                            locale::t("Export files", "导出文件"),
-                            locale::t(
-                                "BOM CSV for component keeping.",
-                                "用于元件管理的 BOM CSV 文件。",
-                            ),
-                        ))
-                        .child(components::button(
-                            "browse-save-csv",
-                            locale::t("Browse", "浏览"),
-                            true,
-                            cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                                this.start_file_dialog(FileDialogKind::SaveCsv);
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(components::fixed_label(locale::t(
-                            "BOM CSV file:",
-                            "BOM CSV 文件:",
-                        )))
-                        .child(div().flex_1().child(Input::new(&path_input).h(px(30.0)))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(components::fixed_label(locale::t(
-                            "Metadata language:",
-                            "元数据语言:",
-                        )))
-                        .child(components::selectable(
-                            "bom-chinese",
-                            locale::t("Chinese", "中文"),
-                            bom_language != "english",
-                            cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                                if let Ok(mut state) = this.state.lock() {
-                                    state.set_bom_language("chinese".to_string());
-                                }
-                                this.mark_config_dirty();
-                                cx.notify();
-                            }),
-                        ))
-                        .child(components::selectable(
-                            "bom-english",
-                            locale::t("English", "英文"),
-                            bom_language == "english",
-                            cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                                if let Ok(mut state) = this.state.lock() {
-                                    state.set_bom_language("english".to_string());
-                                }
-                                this.mark_config_dirty();
-                                cx.notify();
-                            }),
-                        )),
-                ),
-        )
-        .into_any_element()
-    }
-
     fn import_ids(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.import_input.read(cx).value().to_string();
         let count = self
@@ -265,23 +125,11 @@ impl SeexUi {
     }
 
     fn monitor_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (matched_count, bom_running, bom_result) = self
+        let matched_count = self
             .state
             .lock()
-            .map(|state| {
-                (
-                    state.matched.len(),
-                    state.bom_running,
-                    state.bom_last_result.clone(),
-                )
-            })
-            .unwrap_or((0, false, None));
-
-        let export_label = if bom_running {
-            locale::t("Exporting...", "导出中...")
-        } else {
-            locale::t("Export BOM CSV", "导出 BOM CSV")
-        };
+            .map(|state| state.matched.len())
+            .unwrap_or(0);
 
         let clear = if self.clear_confirm {
             div()
@@ -333,7 +181,7 @@ impl SeexUi {
                 ))
         };
 
-        let mut row = div().flex().flex_col().w_full().gap(px(10.0)).child(
+        let row = div().flex().flex_col().w_full().gap(px(10.0)).child(
             div()
                 .flex()
                 .flex_row()
@@ -353,26 +201,8 @@ impl SeexUi {
                         this.copy_ids(cx);
                     }),
                 ))
-                .child(components::button(
-                    "export-bom",
-                    export_label,
-                    matched_count > 0 && !bom_running,
-                    cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                        crate::bom::spawn_save_matched(std::sync::Arc::clone(&this.state));
-                        cx.notify();
-                    }),
-                ))
                 .child(clear),
         );
-
-        if let Some(result) = bom_result {
-            let color = if bom_running {
-                theme::muted()
-            } else {
-                theme::success()
-            };
-            row = row.child(div().text_size(px(BODY)).text_color(color).child(result));
-        }
 
         row.into_any_element()
     }

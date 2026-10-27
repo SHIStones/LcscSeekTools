@@ -16,7 +16,7 @@ mod platform {
     use std::num::NonZeroIsize;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Mutex, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -169,12 +169,19 @@ mod platform {
             bounds: PixelBounds,
             visible: bool,
         },
+        /// Load the id again, keeping the window where it is.
         Reload(String),
         Hide,
     }
 
     static CHANNEL: OnceLock<Sender<Command>> = OnceLock::new();
     static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+    /// Whether the page for the id on screen has laid its three panels out.
+    ///
+    /// The Preview tab draws its own "loading" line under the child window
+    /// until this flips, so the user sees a reason for the empty area rather
+    /// than a blank rectangle.
+    static PAGE_READY: AtomicBool = AtomicBool::new(false);
 
     fn set_error(message: Option<String>) {
         if let Ok(mut slot) = LAST_ERROR.lock() {
@@ -184,6 +191,11 @@ mod platform {
 
     pub fn last_error() -> Option<String> {
         LAST_ERROR.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Whether the panels for the id on screen have finished loading.
+    pub fn is_ready() -> bool {
+        PAGE_READY.load(Ordering::SeqCst)
     }
 
     fn resolve_page_url(id: &str) -> Result<String, String> {
@@ -325,7 +337,6 @@ mod platform {
         let mut visible = initial_visible;
         let mut last_position = (0, 0);
         let mut last_follow = Instant::now();
-        let ready = Arc::new(AtomicBool::new(false));
         let mut page_ready = false;
         let mut host_visible = false;
 
@@ -340,14 +351,13 @@ mod platform {
             }
         };
 
-        let ready_signal = Arc::clone(&ready);
         let webview = match wry::WebViewBuilder::new()
             .with_url(initial_url)
             .with_bounds(physical_rect(bounds.width, bounds.height))
             .with_initialization_script(PREVIEW_SCRIPT)
             .with_ipc_handler(move |request: wry::http::Request<String>| {
                 if request.body().trim() == "seex-preview-ready" {
-                    ready_signal.store(true, Ordering::SeqCst);
+                    PAGE_READY.store(true, Ordering::SeqCst);
                 }
             })
             .with_devtools(cfg!(debug_assertions))
@@ -380,7 +390,7 @@ mod platform {
                             if current_id != id {
                                 current_id = id;
                                 page_ready = false;
-                                ready.store(false, Ordering::SeqCst);
+                                PAGE_READY.store(false, Ordering::SeqCst);
                                 host_visible = false;
                                 unsafe {
                                     ShowWindow(host, SW_HIDE);
@@ -415,7 +425,7 @@ mod platform {
                     Command::Reload(id) => {
                         current_id = id;
                         page_ready = false;
-                        ready.store(false, Ordering::SeqCst);
+                        PAGE_READY.store(false, Ordering::SeqCst);
                         host_visible = false;
                         unsafe {
                             ShowWindow(host, SW_HIDE);
@@ -448,7 +458,7 @@ mod platform {
                 }
             }
 
-            if !page_ready && ready.load(Ordering::SeqCst) {
+            if !page_ready && PAGE_READY.load(Ordering::SeqCst) {
                 page_ready = true;
             }
             let should_show = visible && page_ready;
@@ -541,7 +551,8 @@ mod platform {
         Ok(())
     }
 
-    pub fn load(id: &str) -> Result<(), String> {
+    /// Loads the id again, the way the Preview tab's refresh button asks for.
+    pub fn reload(id: &str) -> Result<(), String> {
         if let Some(sender) = CHANNEL.get() {
             let _ = sender.send(Command::Reload(id.to_string()));
         }
@@ -563,11 +574,11 @@ mod platform {
         Err("The embedded web preview is available on Windows only.".to_string())
     }
 
-    pub fn load(_id: &str) -> Result<(), String> {
+    pub fn preload(_window: &mut Window, _id: &str, _bounds: Bounds<Pixels>) -> Result<(), String> {
         Err("The embedded web preview is available on Windows only.".to_string())
     }
 
-    pub fn preload(_window: &mut Window, _id: &str, _bounds: Bounds<Pixels>) -> Result<(), String> {
+    pub fn reload(_id: &str) -> Result<(), String> {
         Err("The embedded web preview is available on Windows only.".to_string())
     }
 
@@ -576,6 +587,12 @@ mod platform {
     pub fn last_error() -> Option<String> {
         None
     }
+
+    /// Nothing loads here, so the page must not wait for a preview that will
+    /// never arrive; the platform error is the thing to show.
+    pub fn is_ready() -> bool {
+        true
+    }
 }
 
-pub use platform::{hide, last_error, load, preload, show};
+pub use platform::{hide, is_ready, last_error, preload, reload, show};

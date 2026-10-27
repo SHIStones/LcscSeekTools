@@ -7,9 +7,6 @@ use crate::lceda::SearchItem;
 use crate::lcsc::LcscProduct;
 use crate::util::{nested_string, value_to_string};
 
-const SEEX_AUTHOR: &str = "ref42";
-const SEEX_PROJECT_URL: &str = "https://github.com/ref42/seex";
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedMetadata {
     pub lcsc_id: Option<String>,
@@ -92,12 +89,7 @@ impl ResolvedMetadata {
             metadata.apply_lcsc_product(product);
         }
 
-        metadata.parameters = build_lceda_parameters(
-            item,
-            preferred_product,
-            metadata.lcsc_id.as_deref(),
-            &metadata.footprint,
-        );
+        metadata.parameters = build_lceda_parameters(item, preferred_product, &metadata.footprint);
         metadata
     }
 
@@ -115,7 +107,7 @@ impl ResolvedMetadata {
             supplier_part: clean_value(&component_data.lcsc_id),
             lcsc_part: clean_value(&component_data.lcsc_id),
             datasheet: clean_value(&component_data.datasheet),
-            parameters: build_project_parameters(),
+            parameters: Vec::new(),
             ..Self::default()
         };
 
@@ -169,15 +161,9 @@ impl ResolvedMetadata {
 fn build_lceda_parameters(
     item: &SearchItem,
     preferred_product: Option<&LcscProduct>,
-    lcsc_id: Option<&str>,
     footprint: &Option<String>,
 ) -> Vec<MetadataParameter> {
     let mut builder = ParameterBuilder::default();
-    builder.push("SEEX_AUTHOR", SEEX_AUTHOR);
-    builder.push("SEEX_PROJECT_URL", SEEX_PROJECT_URL);
-    if let Some(component_id) = lcsc_id {
-        builder.push("SEEX_COMPONENT_ID", component_id);
-    }
     if let Some(footprint_name) = footprint.as_deref() {
         builder.push("Footprint", footprint_name);
     }
@@ -198,13 +184,6 @@ fn build_lceda_parameters(
         }
     }
 
-    builder.parameters
-}
-
-fn build_project_parameters() -> Vec<MetadataParameter> {
-    let mut builder = ParameterBuilder::default();
-    builder.push("SEEX_AUTHOR", SEEX_AUTHOR);
-    builder.push("SEEX_PROJECT_URL", SEEX_PROJECT_URL);
     builder.parameters
 }
 
@@ -246,11 +225,30 @@ impl ParameterBuilder {
         let Some(value) = clean_value(value.as_ref()) else {
             return;
         };
+        let name = display_parameter_name(&name);
         let normalized = name.to_ascii_lowercase();
         if !self.seen_names.insert(normalized) {
             return;
         }
-        self.parameters.push(MetadataParameter { name, value });
+        self.parameters.push(MetadataParameter {
+            name: name.to_string(),
+            value,
+        });
+    }
+}
+
+/// The label a supplier field gets in the exported symbol.
+///
+/// LCEDA's attribute names are English; the two the user reads most often are
+/// written in Chinese, the way the rest of the interface is. `Manufacturer
+/// Part` is a different field and keeps its name.
+fn display_parameter_name(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("Manufacturer") {
+        "厂家"
+    } else if name.eq_ignore_ascii_case("Supplier Part") {
+        "JLC编号"
+    } else {
+        name
     }
 }
 
@@ -388,16 +386,44 @@ mod tests {
         assert_eq!(metadata.description.as_deref(), Some("Source description"));
         assert_eq!(metadata.manufacturer.as_deref(), Some("Raspberry Pi"));
         assert_eq!(metadata.footprint.as_deref(), Some("QFN-56"));
-        assert_eq!(parameter_value(&metadata, "SEEX_AUTHOR"), Some("ref42"));
-        assert_eq!(
-            parameter_value(&metadata, "SEEX_PROJECT_URL"),
-            Some("https://github.com/ref42/seex")
-        );
-        assert_eq!(
-            parameter_value(&metadata, "SEEX_COMPONENT_ID"),
-            Some("C2040")
-        );
         assert_eq!(parameter_value(&metadata, "Voltage"), Some("3.3V"));
+    }
+
+    #[test]
+    fn supplier_fields_use_the_names_the_user_reads() {
+        let item = SearchItem {
+            index: 0,
+            display_title: "RP2040".to_string(),
+            title: String::new(),
+            manufacturer: "Raspberry Pi".to_string(),
+            model_uuid: None,
+            raw: json!({
+                "product_code": "C2040",
+                "attributes": {
+                    "Manufacturer": "Raspberry Pi",
+                    "Supplier Part": "C2040",
+                    "Manufacturer Part": "RP2040"
+                }
+            }),
+        };
+
+        let metadata = ResolvedMetadata::from_lceda_search_item(&item, &json!({}), None, None);
+
+        assert_eq!(parameter_value(&metadata, "厂家"), Some("Raspberry Pi"));
+        assert_eq!(parameter_value(&metadata, "JLC编号"), Some("C2040"));
+        assert_eq!(parameter_value(&metadata, "Manufacturer"), None);
+        assert_eq!(parameter_value(&metadata, "Supplier Part"), None);
+        assert_eq!(
+            parameter_value(&metadata, "Manufacturer Part"),
+            Some("RP2040")
+        );
+        for removed in ["SEEX_AUTHOR", "SEEX_PROJECT_URL", "SEEX_COMPONENT_ID"] {
+            assert_eq!(
+                parameter_value(&metadata, removed),
+                None,
+                "{removed} must not be exported"
+            );
+        }
     }
 
     #[test]

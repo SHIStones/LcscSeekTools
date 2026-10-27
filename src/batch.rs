@@ -45,6 +45,10 @@ pub struct BatchOptions {
     /// `None` exports the symbol body with no fill at all.
     pub schematic_fill_color: Option<[u8; 3]>,
     pub progress: Option<ExportProgressCallback>,
+    /// Set when the export goes into an Altium integrated library package
+    /// rather than into loose files; the two library paths then come from the
+    /// package and the output folder is the package's folder.
+    pub libpkg: Option<crate::libpkg::LibPkgPaths>,
 }
 
 /// The Altium colour integer for a configured `#RRGGBB`.
@@ -72,7 +76,18 @@ pub struct BatchSummary {
 pub async fn export_batch(client: &LcedaClient, options: BatchOptions) -> Result<BatchSummary> {
     let targets = ExportTargets::resolve(&options)?;
     if options.merge {
-        return export_batch_merged(client, options, targets).await;
+        let mut summary = export_batch_merged(client, options.clone(), targets).await?;
+        if let Some(libpkg) = &options.libpkg {
+            // Only a package SeEx creates is written: an existing one belongs
+            // to the user and may list documents this export knows nothing of.
+            // The package is only written once both libraries are actually on
+            // disk, so a failed run cannot leave a package pointing at nothing.
+            if libpkg.create && libpkg.schlib.is_file() && libpkg.pcblib.is_file() {
+                crate::libpkg::write_package(libpkg)?;
+                summary.generated_files.push(libpkg.package.clone());
+            }
+        }
+        return Ok(summary);
     }
 
     let options = Arc::new(options);
@@ -539,13 +554,7 @@ async fn export_batch_merged_fresh(
     progress: &mut BatchProgress,
 ) -> Result<BatchSummary> {
     let library_name = resolve_library_name(&options);
-    let merged_pcblib_file = format!("{}.PcbLib", sanitize_filename(&library_name));
-    let schlib_path = options
-        .output
-        .join(format!("{}.SchLib", sanitize_filename(&library_name)));
-    let pcblib_path = options
-        .output
-        .join(format!("{}.PcbLib", sanitize_filename(&library_name)));
+    let (merged_pcblib_file, schlib_path, pcblib_path) = merged_library_paths(&options);
 
     reject_existing_merged_outputs(targets, &schlib_path, &pcblib_path)?;
     progress.note(format!("Library: {library_name}"));
@@ -617,13 +626,7 @@ async fn export_batch_merged_append(
     progress: &mut BatchProgress,
 ) -> Result<BatchSummary> {
     let library_name = resolve_library_name(&options);
-    let merged_pcblib_file = format!("{}.PcbLib", sanitize_filename(&library_name));
-    let schlib_path = options
-        .output
-        .join(format!("{}.SchLib", sanitize_filename(&library_name)));
-    let pcblib_path = options
-        .output
-        .join(format!("{}.PcbLib", sanitize_filename(&library_name)));
+    let (merged_pcblib_file, schlib_path, pcblib_path) = merged_library_paths(&options);
 
     progress.note(format!("Library: {library_name}"));
 
@@ -770,6 +773,13 @@ fn write_merged_outputs(
     pcblib_path: &Path,
     summary: &mut BatchSummary,
 ) -> Result<()> {
+    // An existing package may keep its libraries in subfolders; a new one may
+    // point at a folder that does not exist yet.
+    for path in [schlib_path, pcblib_path] {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+    }
     if targets.schlib {
         if schlib_records.is_empty() {
             return Err(AppError::Other(
@@ -1209,6 +1219,33 @@ fn append_pcblib_library(target: &mut PcblibRecordLibrary, source: PcblibRecordL
     target.models.extend(source.models);
 }
 
+/// The SchLib and PcbLib a merged export writes into.
+///
+/// A package names its own files (`PCB.PcbLib`/`SCH.SchLib` by default, or
+/// whatever an existing package lists); without one the names come from the
+/// library name in the output folder.
+fn merged_library_paths(options: &BatchOptions) -> (String, PathBuf, PathBuf) {
+    if let Some(libpkg) = &options.libpkg {
+        let pcblib_name = libpkg
+            .pcblib
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "PCB.PcbLib".to_string());
+        return (pcblib_name, libpkg.schlib.clone(), libpkg.pcblib.clone());
+    }
+
+    let library_name = resolve_library_name(options);
+    (
+        format!("{}.PcbLib", sanitize_filename(&library_name)),
+        options
+            .output
+            .join(format!("{}.SchLib", sanitize_filename(&library_name))),
+        options
+            .output
+            .join(format!("{}.PcbLib", sanitize_filename(&library_name))),
+    )
+}
+
 fn resolve_library_name(options: &BatchOptions) -> String {
     if let Some(name) = options.library_name.as_deref() {
         let trimmed = name.trim();
@@ -1483,9 +1520,10 @@ mod tests {
             continue_on_error: false,
             english_metadata: false,
             force: false,
-            schematic_stroke_color: [11, 56, 104],
+            schematic_stroke_color: [0, 0, 0],
             schematic_fill_color: Some([255, 255, 224]),
             progress: None,
+            libpkg: None,
         };
 
         assert_eq!(resolve_library_name(&options), "ids");

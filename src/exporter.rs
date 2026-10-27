@@ -30,9 +30,16 @@ pub struct ExportRequest {
     pub continue_on_error: bool,
     pub lcsc_english: bool,
     pub force: bool,
-    pub schematic_stroke_color: [u8; 3],
-    pub schematic_fill_color: Option<[u8; 3]>,
+    pub libpkg_enabled: bool,
+    pub libpkg_dir: String,
+    pub libpkg_name: String,
+    pub libpkg_existing: String,
 }
+
+/// The symbol colours every export uses: a black outline with the pale yellow
+/// body Altium's own symbols have. They are fixed rather than configurable.
+const SCHEMATIC_STROKE_COLOR: [u8; 3] = [0, 0, 0];
+const SCHEMATIC_FILL_COLOR: Option<[u8; 3]> = Some([255, 255, 224]);
 
 pub fn spawn_export(state: Arc<Mutex<MonitorState>>, req: ExportRequest) {
     if let Ok(mut s) = state.lock() {
@@ -161,6 +168,17 @@ fn run_altium_api(
     started_at: Instant,
     progress: ExportProgressCallback,
 ) -> Result<String, String> {
+    // A package that cannot be resolved fails before anything is downloaded:
+    // exporting into the wrong folder is worse than not exporting at all.
+    let libpkg = if req.libpkg_enabled {
+        Some(
+            crate::libpkg::resolve(&req.libpkg_dir, &req.libpkg_name, &req.libpkg_existing)
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -169,7 +187,7 @@ fn run_altium_api(
         let client = LcedaClient::new();
         let summary = export_batch(
             &client,
-            build_batch_options(req, &input_path.to_path_buf(), Some(progress)),
+            build_batch_options(req, &input_path.to_path_buf(), Some(progress), libpkg),
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -247,25 +265,44 @@ fn build_batch_options(
     req: &ExportRequest,
     input_path: &PathBuf,
     progress: Option<ExportProgressCallback>,
+    libpkg: Option<crate::libpkg::LibPkgPaths>,
 ) -> BatchOptions {
     let mode = normalize_altium_mode(&req.mode);
-    let append = req.append && req.merge;
+    // A package is always written as a pair, and always merged into whatever
+    // the two libraries already hold: that is what makes a second export add
+    // to the package instead of replacing it.
+    let package = libpkg.is_some();
+    let append = package || (req.append && req.merge);
+    let output = match &libpkg {
+        Some(paths) => paths.directory(),
+        None => PathBuf::from(normalize_output_path(&req.output_path)),
+    };
+    // The package's own name reads better in the progress lines than the
+    // temporary ids file the batch is fed from.
+    let library_name = match &libpkg {
+        Some(paths) => paths
+            .package
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned()),
+        None => effective_library_name(req),
+    };
     BatchOptions {
         input: input_path.clone(),
-        output: PathBuf::from(normalize_output_path(&req.output_path)),
-        schlib: mode == "schlib",
-        pcblib: mode == "pcblib",
-        full: mode == "full",
-        merge: req.merge,
+        output,
+        schlib: package || mode == "schlib",
+        pcblib: package || mode == "pcblib",
+        full: package || mode == "full",
+        merge: req.merge || package,
         append,
-        library_name: effective_library_name(req),
+        library_name,
         parallel: req.parallel.max(1),
         continue_on_error: req.continue_on_error,
         english_metadata: req.lcsc_english,
         force: req.force,
-        schematic_stroke_color: req.schematic_stroke_color,
-        schematic_fill_color: req.schematic_fill_color,
+        schematic_stroke_color: SCHEMATIC_STROKE_COLOR,
+        schematic_fill_color: SCHEMATIC_FILL_COLOR,
         progress,
+        libpkg,
     }
 }
 

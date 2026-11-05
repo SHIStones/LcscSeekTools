@@ -14,7 +14,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::{Root, Theme as KitTheme, ThemeMode};
+use gpui_kit::component::{Icon, IconName, Root, Theme as KitTheme, ThemeMode};
 use gpui_kit::*;
 
 use crate::config::{AppConfig, ExportConfig};
@@ -29,6 +29,42 @@ pub enum Page {
     Export,
     /// The browser's own preview dialog, embedded in a WebView.
     Preview,
+    Settings,
+}
+
+/// Which theme the window should wear. `Auto` defers to the system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemePref {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    pub fn from_config(value: &str) -> Self {
+        match value {
+            "light" => ThemePref::Light,
+            "dark" => ThemePref::Dark,
+            _ => ThemePref::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemePref::Auto => "auto",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+        }
+    }
+
+    /// The theme this preference resolves to right now.
+    pub fn resolve(self) -> bool {
+        match self {
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+            ThemePref::Auto => theme::detect_dark_mode(),
+        }
+    }
 }
 
 /// Every text box the pages own, created the first time a page asks for it.
@@ -82,6 +118,11 @@ pub enum HintArea {
 pub struct SeexUi {
     pub state: Arc<Mutex<MonitorState>>,
     pub page: Page,
+    /// Whether the navigation rail is narrowed to its icons.
+    pub nav_collapsed: bool,
+    /// Whether the window is kept above other applications.
+    pub pinned: bool,
+    pub theme_pref: ThemePref,
     pub show_matched: bool,
     pub show_history: bool,
     pub clear_confirm: bool,
@@ -126,6 +167,159 @@ pub struct SeexUi {
 pub fn app_title() -> String {
     "SeEx: seek and export".to_string()
 }
+
+// The pin glyphs are not part of the hundred icons the component library ships
+// by default, so they are bundled here and merged over that set.
+gpui_kit::assets::icon_assets!(SeexIcons, [Pin, PinOff]);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = SeexIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(SeexIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+/// Which page the window opens on. Debug builds honour `SEEX_PAGE` so a page
+/// can be inspected without clicking through the rail; release builds always
+/// start on the search page.
+fn start_page() -> Page {
+    if cfg!(debug_assertions) {
+        if let Ok(value) = std::env::var("SEEX_PAGE") {
+            return match value.as_str() {
+                "export" => Page::Export,
+                "preview" => Page::Preview,
+                "history" => Page::History,
+                "settings" => Page::Settings,
+                _ => Page::Monitor,
+            };
+        }
+    }
+    Page::Monitor
+}
+
+/// Paints the native caption bar dark when the app is dark.
+///
+/// The window keeps its system frame — a self-drawn title bar would have to
+/// reimplement dragging, snapping and the caption buttons — so without this the
+/// one light strip left in dark mode is the strip the OS owns.
+#[cfg(windows)]
+pub fn apply_dark_titlebar(dark: bool) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+
+    /// `DWMWA_USE_IMMERSIVE_DARK_MODE` on Windows 10 2004 and later.
+    const USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    /// Windows 11 paints the caption from these two; on Windows 10 the calls
+    /// fail and the immersive flag alone decides the frame.
+    const CAPTION_COLOR: u32 = 35;
+    const TEXT_COLOR: u32 = 36;
+
+    let title: Vec<u16> = app_title()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hwnd = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr())
+    };
+    if hwnd.is_null() {
+        return;
+    }
+
+    let mut pid = 0u32;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid)
+    };
+    if pid != std::process::id() {
+        return;
+    }
+
+    // COLORREF is 0x00BBGGRR, not RGB.
+    let (caption, text): (u32, u32) = if dark {
+        (0x0014_1414, 0x00E6_E6E6)
+    } else {
+        (0x00FF_FFFF, 0x001F_1F1F)
+    };
+
+    let immersive: i32 = if dark { 1 } else { 0 };
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            USE_IMMERSIVE_DARK_MODE,
+            std::ptr::addr_of!(immersive).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            CAPTION_COLOR,
+            std::ptr::addr_of!(caption).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            TEXT_COLOR,
+            std::ptr::addr_of!(text).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_dark_titlebar(_dark: bool) {}
+
+/// Pins the window above every other application, or lets it fall back.
+#[cfg(windows)]
+pub fn apply_always_on_top(pinned: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+
+    let title: Vec<u16> = app_title()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hwnd = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr())
+    };
+    if hwnd.is_null() {
+        return;
+    }
+
+    let mut pid = 0u32;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid)
+    };
+    if pid != std::process::id() {
+        return;
+    }
+
+    let insert_after = if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_always_on_top(_pinned: bool) {}
 
 /// Rounds the window's corners the way Windows 11 and macOS do, by asking the
 /// compositor for the rounded preference. On older Windows the request is
@@ -175,10 +369,14 @@ pub fn round_window_corners() {}
 pub fn run() {
     set_windows_app_id();
 
-    gpui_kit::application().run(|cx| {
+    // The navigation rail and the card headers draw Lucide icons, and an SVG
+    // path only resolves against a registered asset source. Without this the
+    // icons render as nothing at all — no error, just gaps.
+    gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
 
-        let dark = theme::detect_dark_mode();
+        let startup_config = AppConfig::load();
+        let dark = ThemePref::from_config(&startup_config.theme).resolve();
         theme::set_dark_mode(dark);
         KitTheme::change(
             if dark {
@@ -220,6 +418,7 @@ pub fn run() {
             eprintln!("SeEx: could not open its window: {error}");
         } else {
             round_window_corners();
+            apply_dark_titlebar(theme::is_dark_mode());
         }
 
         // Ask again once the window is mapped: some compositors ignore the
@@ -229,6 +428,7 @@ pub fn run() {
                 .timer(Duration::from_millis(800))
                 .await;
             round_window_corners();
+            apply_dark_titlebar(theme::is_dark_mode());
         })
         .detach();
     });
@@ -270,6 +470,16 @@ impl SeexUi {
         let state = Arc::new(Mutex::new(initial));
         let (file_dialog_tx, file_dialog_rx) = mpsc::channel();
 
+        // Debug builds can seed the queue so a page can be inspected without
+        // typing into the import box first.
+        if cfg!(debug_assertions) {
+            if let Ok(seed) = std::env::var("SEEX_IMPORT") {
+                if let Ok(mut state) = state.lock() {
+                    state.import_text(seed);
+                }
+            }
+        }
+
         let font_names = cx.text_system().all_font_names();
         let mono_family: SharedString = mono_font(&font_names).into();
         let font_latin: SharedString = config
@@ -303,7 +513,10 @@ impl SeexUi {
 
         Self {
             state,
-            page: Page::Monitor,
+            page: start_page(),
+            nav_collapsed: false,
+            pinned: false,
+            theme_pref: ThemePref::from_config(&config.theme),
             show_matched: true,
             show_history: true,
             clear_confirm: false,
@@ -464,7 +677,7 @@ impl SeexUi {
             return;
         }
         self.last_theme_check = Instant::now();
-        let dark_mode = theme::detect_dark_mode();
+        let dark_mode = self.theme_pref.resolve();
         if dark_mode != theme::is_dark_mode() {
             theme::set_dark_mode(dark_mode);
             KitTheme::change(
@@ -476,7 +689,47 @@ impl SeexUi {
                 None,
                 cx,
             );
+            apply_dark_titlebar(dark_mode);
         }
+    }
+
+    /// Switches the palette and remembers the choice.
+    pub fn set_theme_pref(&mut self, pref: ThemePref, cx: &mut Context<Self>) {
+        self.theme_pref = pref;
+        self.mark_config_dirty();
+        let dark_mode = pref.resolve();
+        if dark_mode != theme::is_dark_mode() {
+            theme::set_dark_mode(dark_mode);
+            KitTheme::change(
+                if dark_mode {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                None,
+                cx,
+            );
+            apply_dark_titlebar(dark_mode);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_nav(&mut self, cx: &mut Context<Self>) {
+        self.nav_collapsed = !self.nav_collapsed;
+        cx.notify();
+    }
+
+    /// Keeps the window above other applications, or releases it.
+    pub fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.pinned = !self.pinned;
+        apply_always_on_top(self.pinned);
+        let message = if self.pinned {
+            locale::t("Window pinned on top", "窗口已置顶")
+        } else {
+            locale::t("Window no longer pinned", "已取消置顶")
+        };
+        self.show_toast_info(message);
+        cx.notify();
     }
 
     pub fn start_file_dialog(&mut self, kind: FileDialogKind) {
@@ -599,36 +852,204 @@ impl SeexUi {
                 &state,
                 self.font_latin_choice.clone(),
                 self.font_han_choice.clone(),
+                self.theme_pref,
             )
             .save();
         }
     }
 
-    fn top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The 44px bar across the top: the mark, the product name, and the one
+    /// control that belongs on every page — the theme switch.
+    fn title_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon = if theme::is_dark_mode() {
+            IconName::Sun
+        } else {
+            IconName::Moon
+        };
+
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(9.0))
             .w_full()
-            .h(px(64.0))
+            .h(px(44.0))
             .px(px(14.0))
-            .py(px(5.0))
             .bg(theme::surface())
             .border_b(px(1.0))
-            .border_color(theme::border())
-            .child(self.nav_item(Page::Monitor, locale::t("Import", "导入"), cx))
-            .child(self.nav_item(Page::History, locale::t("History", "历史"), cx))
-            .child(self.nav_item(Page::Export, locale::t("Export", "导出"), cx))
-            .child(self.nav_item(Page::Preview, locale::t("Preview", "预览"), cx))
+            .border_color(theme::subtle_border())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .rounded(px(7.0))
+                    .bg(theme::primary())
+                    .child(div().size(px(9.0)).rounded(px(2.0)).bg(theme::white())),
+            )
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_color())
+                    .child("SeEx"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(17.0))
+                    .px(px(5.0))
+                    .rounded(px(4.0))
+                    .border(px(1.0))
+                    .border_color(theme::subtle_border())
+                    .text_size(px(11.0))
+                    .text_color(theme::text_tertiary())
+                    .child(env!("CARGO_PKG_VERSION")),
+            )
+            .child(div().flex_1())
+            .child(components::toggle_icon_button(
+                "pin-toggle",
+                if self.pinned {
+                    gpui_kit::assets::IconName::Pin
+                } else {
+                    gpui_kit::assets::IconName::PinOff
+                },
+                self.pinned,
+                cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                    this.toggle_pin(cx);
+                }),
+            ))
+            .child(components::icon_button(
+                "theme-toggle",
+                icon,
+                cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                    let next = if theme::is_dark_mode() {
+                        ThemePref::Light
+                    } else {
+                        ThemePref::Dark
+                    };
+                    this.set_theme_pref(next, cx);
+                }),
+            ))
     }
 
-    fn nav_item(&mut self, page: Page, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        components::top_bar_button(
+    /// The navigation rail: search hint, the pages, and the collapse toggle.
+    fn sider(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let collapsed = self.nav_collapsed;
+        let pending = self
+            .state
+            .lock()
+            .map(|state| state.matched.len())
+            .unwrap_or(0);
+
+        let mut rail = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .h_full()
+            .w(px(if collapsed { 56.0 } else { 232.0 }))
+            .bg(theme::sider())
+            .border_r(px(1.0))
+            .border_color(theme::sider_border())
+            .px(px(8.0))
+            .py(px(8.0));
+
+        rail = rail
+            .child(nav_group_label(locale::t("Core", "核心功能"), collapsed))
+            .child(self.nav_button(
+                Page::Monitor,
+                IconName::Search,
+                locale::t("Components", "搜索元件"),
+                None,
+                cx,
+            ))
+            .child(self.nav_button(
+                Page::Export,
+                IconName::FolderOpen,
+                locale::t("Library export", "库导出"),
+                (pending > 0).then_some(pending),
+                cx,
+            ))
+            .child(self.nav_button(
+                Page::Preview,
+                IconName::FileText,
+                locale::t("Preview", "器件预览"),
+                None,
+                cx,
+            ))
+            .child(nav_group_label(locale::t("Records", "记录"), collapsed))
+            .child(self.nav_button(
+                Page::History,
+                IconName::Calendar,
+                locale::t("History", "历史记录"),
+                None,
+                cx,
+            ))
+            .child(nav_group_label(locale::t("Preferences", "偏好"), collapsed))
+            .child(self.nav_button(
+                Page::Settings,
+                IconName::Settings,
+                locale::t("Settings", "设置"),
+                None,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child({
+                let mut button = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(32.0))
+                    .w_full()
+                    .rounded(px(theme::RADIUS_SM))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .text_color(theme::text_tertiary())
+                    .hover(|style| style.bg(theme::nav_hover_bg()))
+                    .id("nav-collapse")
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::PanelLeftOpen
+                        } else {
+                            IconName::PanelLeftClose
+                        })
+                        .w(px(15.0))
+                        .h(px(15.0))
+                        .text_color(theme::text_tertiary()),
+                    );
+
+                if collapsed {
+                    button = button.justify_center();
+                } else {
+                    button = button.px(px(10.0)).child(locale::t("Collapse", "收起侧栏"));
+                }
+
+                button.on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                    this.toggle_nav(cx);
+                }))
+            });
+
+        rail
+    }
+
+    fn nav_button(
+        &mut self,
+        page: Page,
+        icon: IconName,
+        label: &'static str,
+        badge: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        components::nav_button(
             format!("nav-{page:?}"),
-            116.0,
+            icon,
             label,
             self.page == page,
+            self.nav_collapsed,
+            badge,
             cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                 this.page = page;
                 cx.notify();
@@ -646,144 +1067,83 @@ impl SeexUi {
             Page::History => self.history_page(cx),
             Page::Export => self.export_page(window, cx),
             Page::Preview => self.web_preview_page(window, cx),
+            Page::Settings => self.settings_page(cx),
         };
 
         // A flex column, not the block default: a page that fills the space it
         // is given does it with `flex_1`, and in a block container that does
         // nothing at all — the page then grows to its content and pushes its
-        // bottom, and the status bar, past the window.
+        // bottom, and the toast, past the window.
         div()
             .id("central-scroll")
             .flex()
             .flex_col()
             .flex_1()
-            .w_full()
+            .min_w(px(0.0))
             .min_h(px(0.0))
+            .overflow_y_scroll()
             .bg(theme::app_bg())
-            .px(px(24.0))
-            .py(px(18.0))
-            .child(page)
-    }
-
-    fn status_bar(&self, window: &Window) -> impl IntoElement {
-        let counts = self
-            .state
-            .lock()
-            .map(|state| {
-                format!(
-                    "{} {} | {} {}",
-                    locale::t("History:", "历史:"),
-                    state.history.len(),
-                    locale::t("Matched:", "匹配:"),
-                    state.matched.len()
-                )
-            })
-            .unwrap_or_default();
-
-        // The two ends are sized to their own text, so neither can be clipped,
-        // and they are kept the same width so the middle column still lands
-        // exactly on the window centre. The middle then takes all the room that
-        // is left, which is more than an equal third gave it.
-        //
-        // Sizing by a fixed third was the bug: a wider font or a narrower window
-        // pushed the copyright past its column, and right-aligning then clipped
-        // the start of the text — "yright (c) Ref42...".
-        const PADDING: f32 = 14.0;
-        const GAP: f32 = 16.0;
-        // What the middle column keeps when the two ends ask for everything: the
-        // notice is the point of the bar, so it never collapses to nothing.
-        const MIN_MIDDLE: f32 = 160.0;
-        const COPYRIGHT: &str = "Copyright (c) Ref42. All rights reserved.";
-        let font_size = px(theme::scaled_font(24.0));
-        let font = fonts::ui_font(self.font_latin.clone(), self.han_fallbacks.clone());
-        let text_width = |text: &str| {
-            let run = TextRun {
-                len: text.len(),
-                font: font.clone(),
-                color: theme::text_color().into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_line(
-                    SharedString::from(text.to_string()),
-                    font_size,
-                    std::slice::from_ref(&run),
-                    None,
-                )
-                .width()
-                .as_f32()
-        };
-        // The ends share what the middle can spare, so a wide font or a narrow
-        // window cannot collapse the notice away.
-        let available =
-            (window.viewport_size().width.as_f32() - PADDING * 2.0 - GAP * 2.0).max(0.0);
-        let side = text_width(&counts)
-            .max(text_width(COPYRIGHT))
-            .ceil()
-            .min(((available - MIN_MIDDLE) / 2.0).max(64.0))
-            + 2.0;
-
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(GAP))
-            .w_full()
-            .h(px(52.0))
-            .px(px(PADDING))
-            .py(px(5.0))
-            .bg(theme::surface())
-            .border_t(px(1.0))
-            .border_color(theme::border())
-            .text_size(px(theme::scaled_font(24.0)))
-            .text_color(theme::text_color())
             .child(
                 div()
-                    .w(px(side))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(counts),
-            )
-            .child(
-                // Equal ends put this column on the window centre, so a notice
-                // always lands in the middle of the bar.
-                div()
-                    .flex_1()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(self.status_message()),
-            )
-            .child(
-                div()
-                    .w(px(side))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_align(TextAlign::Right)
-                    .text_color(theme::muted())
-                    .child(COPYRIGHT),
+                    .flex_col()
+                    .w_full()
+                    .px(px(theme::SPACE_6))
+                    .py(px(22.0))
+                    .child(page),
             )
     }
 
-    /// Whatever the status bar is saying right now: a running notice if there is
-    /// one, otherwise the hint for the control under the pointer.
-    fn status_message(&self) -> AnyElement {
-        let (text, accent) = match self.toast_state.message {
-            Some(ToastMessage::Success(ref message)) => (message.clone(), theme::success()),
-            Some(ToastMessage::Error(ref message)) => (message.clone(), theme::danger()),
-            Some(ToastMessage::Info(ref message)) => (message.clone(), theme::primary()),
+    /// The floating layer in the bottom-right corner: a running notice if there
+    /// is one, otherwise the hint for the control under the pointer.
+    ///
+    /// It replaces the old status bar. A desktop tool does not need a permanent
+    /// 52px strip to say nothing, and the toast can sit over the page without
+    /// covering anything that matters.
+    fn overlay(&self) -> impl IntoElement {
+        let message = match self.toast_state.message {
+            Some(ToastMessage::Success(ref message)) => Some((message.clone(), theme::success())),
+            Some(ToastMessage::Error(ref message)) => Some((message.clone(), theme::danger())),
+            Some(ToastMessage::Info(ref message)) => Some((message.clone(), theme::primary())),
             None => match self.hover_hint {
-                Some((HintArea::StatusBar, ref hint)) => (hint.to_string(), theme::primary()),
-                _ => return div().into_any_element(),
+                Some((HintArea::StatusBar, ref hint)) => Some((hint.to_string(), theme::primary())),
+                _ => None,
             },
         };
-        components::status_box(text, accent).into_any_element()
+
+        let mut layer = div()
+            .absolute()
+            .right(px(theme::SPACE_6))
+            .bottom(px(theme::SPACE_6))
+            .flex()
+            .flex_col()
+            .items_end();
+
+        if let Some((text, accent)) = message {
+            layer = layer.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .h(px(38.0))
+                    .px(px(14.0))
+                    .rounded(px(theme::RADIUS_MD))
+                    .bg(theme::surface())
+                    .border(px(1.0))
+                    .border_color(theme::subtle_border())
+                    .shadow(theme::overlay_shadow())
+                    .child(div().size(px(6.0)).rounded_full().bg(accent))
+                    .child(
+                        div()
+                            .text_size(px(theme::FONT_LABEL))
+                            .text_color(theme::text_color())
+                            .child(text),
+                    ),
+            );
+        }
+
+        layer
     }
 }
 
@@ -802,12 +1162,14 @@ impl Render for SeexUi {
                 .and_then(|state| state.latest_imported.clone());
             if let Some(id) = latest {
                 self.web_preloaded = true;
-                let bounds = crate::ui::pages::web_preview::preview_bounds(window);
+                let bounds =
+                    crate::ui::pages::web_preview::preview_bounds(window, self.nav_collapsed);
                 let _ = crate::ui::webview::preload(window, &id, bounds);
             }
         }
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -816,9 +1178,40 @@ impl Render for SeexUi {
                 self.han_fallbacks.clone(),
             ))
             .bg(theme::app_bg())
-            .child(self.top_bar(cx))
-            .child(self.central(window, cx))
-            .child(self.status_bar(window))
+            .child(self.title_bar(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(self.sider(cx))
+                    .child(self.central(window, cx)),
+            )
+            .child(self.overlay())
+    }
+}
+
+/// A section label in the rail. Collapsed, it becomes the hairline that keeps
+/// the groups apart without spending a row on a word.
+fn nav_group_label(label: &'static str, collapsed: bool) -> AnyElement {
+    if collapsed {
+        div()
+            .h(px(1.0))
+            .w_full()
+            .my(px(6.0))
+            .bg(theme::sider_border())
+            .into_any_element()
+    } else {
+        div()
+            .px(px(10.0))
+            .pt(px(10.0))
+            .pb(px(6.0))
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text_tertiary())
+            .child(label)
+            .into_any_element()
     }
 }
 
@@ -846,6 +1239,7 @@ pub fn snapshot_config(
     state: &MonitorState,
     latin_font: Option<String>,
     han_font: Option<String>,
+    theme_pref: ThemePref,
 ) -> AppConfig {
     AppConfig {
         export: ExportConfig {
@@ -867,6 +1261,7 @@ pub fn snapshot_config(
         },
         latin_font,
         han_font,
+        theme: theme_pref.as_str().to_string(),
     }
 }
 

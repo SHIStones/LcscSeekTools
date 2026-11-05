@@ -29,9 +29,11 @@ mod platform {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-        MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-        SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE,
+        GetClientRect, GetForegroundWindow, GetParent, GetWindowLongW, MSG, PM_REMOVE,
+        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
     };
     use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 
@@ -86,6 +88,26 @@ mod platform {
           column.style.flex = '0 0 auto';
         }
 
+        // The product page labels its three columns 引脚 / 焊盘; SeEx calls them
+        // 原理图符号 / PCB封装 so the wording matches the rest of the app. Only
+        // the text node is replaced, so any icon beside the label survives.
+        const RENAMES = { '引脚': '原理图符号', '焊盘': 'PCB封装' };
+        for (const column of Array.from(row.children)) {
+          for (const node of Array.from(column.querySelectorAll('*'))) {
+            const label = (node.textContent || '').trim();
+            const replacement = RENAMES[label];
+            if (!replacement) continue;
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            let text;
+            while ((text = walker.nextNode())) {
+              if ((text.nodeValue || '').trim() === label) {
+                text.nodeValue = replacement;
+                break;
+              }
+            }
+          }
+        }
+
         dialog.style.position = 'fixed';
         dialog.style.inset = '0';
         dialog.style.width = '100vw';
@@ -105,13 +127,15 @@ mod platform {
         dialog.style.zIndex = '2147483647';
         dialog.style.transform = 'none';
 
+        // `zoom` rather than `transform: scale()`: a transform forces the 3D
+        // canvas to re-rasterise, which leaves it as a flat block of colour.
+        // Zooming re-lays-out at the new size, so WebGL keeps drawing.
         const scale = Math.min(
           (window.innerWidth - 64) / 660,
           (window.innerHeight - 64) / 300,
           1.45
         );
-        row.style.transform = `scale(${scale})`;
-        row.style.transformOrigin = 'center center';
+        row.style.zoom = String(scale);
 
         if (dialog.dataset.seexShield !== '1') {
           dialog.dataset.seexShield = '1';
@@ -244,6 +268,37 @@ mod platform {
         wry::Rect {
             position: Position::Physical(PhysicalPosition::new(0, 0)),
             size: Size::Physical(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32)),
+        }
+    }
+
+    /// Whether SeEx, or the browser window it owns, is the window in front.
+    fn app_in_front(app: HWND) -> bool {
+        let front = unsafe { GetForegroundWindow() };
+        !front.is_null() && (front == app || unsafe { GetParent(front) } == app)
+    }
+
+    /// Whether the user pinned the window above everything else. A pinned app is
+    /// treated as "in front" so the browser keeps sitting over its own surface.
+    fn app_pinned(app: HWND) -> bool {
+        let style = unsafe { GetWindowLongW(app, GWL_EXSTYLE) } as u32;
+        style & WS_EX_TOPMOST != 0
+    }
+
+    /// Moves the browser window over the page area.
+    ///
+    /// `hWndInsertAfter = NULL` is `HWND_TOP`, so a bare `SetWindowPos` lifts the
+    /// browser above every other application on each follow tick — that is what
+    /// made SeEx look permanently pinned. The browser only has to sit above
+    /// GPUI's own composited surface while SeEx is the active app, or while the
+    /// user has pinned the window; once another window comes forward it must be
+    /// free to fall behind.
+    fn place_host(host: HWND, app: HWND, x: i32, y: i32, width: i32, height: i32) {
+        let mut flags = SWP_NOACTIVATE;
+        if !app_in_front(app) && !app_pinned(app) {
+            flags |= SWP_NOZORDER;
+        }
+        unsafe {
+            SetWindowPos(host, std::ptr::null_mut(), x, y, width, height, flags);
         }
     }
 
@@ -409,17 +464,7 @@ mod platform {
                             let x = origin_x + bounds.x;
                             let y = origin_y + bounds.y;
                             last_position = (x, y);
-                            unsafe {
-                                SetWindowPos(
-                                    host,
-                                    std::ptr::null_mut(),
-                                    x,
-                                    y,
-                                    bounds.width,
-                                    bounds.height,
-                                    SWP_NOACTIVATE,
-                                );
-                            }
+                            place_host(host, app, x, y, bounds.width, bounds.height);
                         }
                     }
                     Command::Reload(id) => {
@@ -482,17 +527,7 @@ mod platform {
                     let next = (origin_x + bounds.x, origin_y + bounds.y);
                     if next != last_position {
                         last_position = next;
-                        unsafe {
-                            SetWindowPos(
-                                host,
-                                std::ptr::null_mut(),
-                                next.0,
-                                next.1,
-                                bounds.width,
-                                bounds.height,
-                                SWP_NOACTIVATE,
-                            );
-                        }
+                        place_host(host, app, next.0, next.1, bounds.width, bounds.height);
                     }
                 }
             }

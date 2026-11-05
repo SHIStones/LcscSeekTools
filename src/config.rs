@@ -14,6 +14,8 @@ pub struct AppConfig {
     pub latin_font: Option<String>,
     /// The Han face, used as the fallback for CJK characters.
     pub han_font: Option<String>,
+    /// `auto`, `light` or `dark`. `auto` follows the system.
+    pub theme: String,
 }
 
 impl Default for AppConfig {
@@ -22,6 +24,7 @@ impl Default for AppConfig {
             export: ExportConfig::default(),
             latin_font: None,
             han_font: None,
+            theme: "auto".to_string(),
         }
     }
 }

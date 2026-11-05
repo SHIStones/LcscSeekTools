@@ -172,21 +172,17 @@ pub fn app_title() -> String {
 // by default, so they are bundled here and merged over that set.
 gpui_kit::assets::icon_assets!(SeexIcons, [Pin, PinOff]);
 
-/// The product mark. `build.rs` already rasterises `assets/icons/seex.svg` into
-/// a PNG for the Windows icon; the same raster is reused here.
+/// The product mark, shared with the window icon that `build.rs` embeds.
 ///
-/// GPUI's `svg()` element paints a whole file in one colour, which would flatten
-/// this two-tone mark, so the title bar takes the PNG instead.
-const LOGO_PATH: &str = "images/logo.png";
-const LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/seex.png"));
+/// Drawn from the vector rather than the PNG: GPUI paints an SVG in a single
+/// colour, which turns this two-tone mark into a clean monochrome glyph — the
+/// look the title bar wants — and it stays crisp at any size.
+const LOGO_SVG: &[u8] = include_bytes!("../../assets/icons/seex.svg");
 
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if path == LOGO_PATH {
-            return Ok(Some(std::borrow::Cow::Borrowed(LOGO_PNG)));
-        }
         if let Some(bytes) = SeexIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -889,7 +885,14 @@ impl SeexUi {
             .bg(theme::surface())
             .border_b(px(1.0))
             .border_color(theme::subtle_border())
-            .child(img(LOGO_PATH).w(px(22.0)).h(px(22.0)).flex_shrink_0())
+            .child(
+                Icon::default()
+                    .data(LOGO_SVG)
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .text_color(theme::text_color())
+                    .flex_shrink_0(),
+            )
             .child(
                 div()
                     .text_size(px(14.0))

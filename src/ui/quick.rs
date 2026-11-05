@@ -1,12 +1,20 @@
-//! The desktop quick panel: a small always-on-top window that appears once the
+//! The desktop quick panel: a small always-on-top widget that appears once the
 //! main window is closed, so one part number can be exported without bringing
 //! the app back up.
 //!
-//! It follows the same recipe Snow Shot's floating palette uses: a native window
-//! created with `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` from the very
-//! first call, rather than a framework window whose style is rewritten
-//! afterwards. The content is a small HTML page in a WebView, which is how the
-//! preview tab already works, so the panel is styled like the rest of the app.
+//! There are two hosts, both created up front on the same thread:
+//!
+//! * `SeEx Quick Icon` — the collapsed widget. A `WS_EX_LAYERED` window with no
+//!   child windows; `UpdateLayeredWindow` supplies a hand-painted card, icon and
+//!   light shadow (see `quick_icon.rs`). This is Snow Shot's
+//!   `WA_TranslucentBackground` recipe: the window manager sees per-pixel alpha
+//!   rather than an opaque rectangle, so it does not draw its wide popup shadow.
+//! * `SeEx Quick` — the expanded input bar, an ordinary popup holding a wry
+//!   WebView2 child window. It is only shown while the user is typing.
+//!
+//! Making the WebView's own host layered does not work: LWA_COLORKEY punches
+//! holes that swallow WebView2 mouse input, and a constant-alpha layered window
+//! is still treated as an opaque rectangle by DWM.
 //!
 //! The same thread owns the notification-area icon: left click brings the main
 //! window back, right click offers 显示主窗口 / 退出.
@@ -15,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::exporter::ExportRequest;
 use crate::monitor::MonitorState;
@@ -23,10 +31,15 @@ use crate::monitor::MonitorState;
 pub const PANEL_W: i32 = 48;
 pub const PANEL_H: i32 = 48;
 pub const EXPANDED_W: i32 = 320;
+/// The collapsed layered window, plus the transparent margin reserved for the
+/// shadow painted into its bitmap. Matches Snow Shot's shadowMargins idea.
+pub const ICON_W: i32 = 72;
+pub const PAD: i32 = 12;
 const MARGIN: i32 = 24;
 
 const CLASS_NAME: &str = "SeExQuickPanel";
 const WINDOW_TITLE: &str = "SeEx Quick";
+const ICON_TITLE: &str = "SeEx Quick Icon";
 
 const WM_TRAY: u32 = 0x8000 + 1; // WM_APP + 1
 const TRAY_ID: u32 = 1;
@@ -58,6 +71,14 @@ static MAIN: AtomicIsize = AtomicIsize::new(0);
 /// Set when the tray's 退出 is chosen; the close handler reads it to let the
 /// window actually go.
 static QUIT: AtomicBool = AtomicBool::new(false);
+/// The per-pixel-alpha collapsed window. Its WndProc needs to recognise itself
+/// because both hosts share a window class and message loop.
+static ICON_HOST: AtomicIsize = AtomicIsize::new(0);
+/// 0 = no feedback, 1 = success, -1 = failure; drawn as a dot on the icon.
+static FEEDBACK: AtomicI32 = AtomicI32::new(0);
+/// Whether the desktop widget should be on screen at all (the main window is
+/// hidden). Both hosts share this so a state switch cannot show a hidden panel.
+static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Where the panel sits. Zero means "not placed yet", which puts it at the
 /// bottom-right of the work area.
 static PANEL_RIGHT: AtomicI32 = AtomicI32::new(0);
@@ -133,8 +154,8 @@ fn run(receiver: Receiver<Command>) {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSW,
+        CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE,
+        SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_LAYERED,
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -144,6 +165,7 @@ fn run(receiver: Receiver<Command>) {
 
     let class_name = utf16(CLASS_NAME);
     let title = utf16(WINDOW_TITLE);
+    let icon_title = utf16(ICON_TITLE);
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     if instance.is_null() {
         return;
@@ -162,8 +184,19 @@ fn run(receiver: Receiver<Command>) {
         scale: system_scale(),
     };
     let (panel_w, panel_h) = metrics.panel();
-    let (x, y) = panel_origin(metrics, panel_w);
+    // Work in absolute card coordinates from here on; zero means "not placed
+    // yet" and would otherwise make the two windows disagree about the anchor.
+    if PANEL_RIGHT.load(Ordering::SeqCst) == 0 {
+        let (x, y) = panel_origin(metrics, panel_w);
+        PANEL_RIGHT.store(x + panel_w, Ordering::SeqCst);
+        PANEL_TOP.store(y, Ordering::SeqCst);
+    }
+    let (x, y) = (
+        PANEL_RIGHT.load(Ordering::SeqCst) - panel_w,
+        PANEL_TOP.load(Ordering::SeqCst),
+    );
 
+    // The expanded window: an ordinary popup holding the WebView2 input field.
     let host = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -184,44 +217,96 @@ fn run(receiver: Receiver<Command>) {
         return;
     }
 
+    // The collapsed window: per-pixel alpha, no child windows at all. The card
+    // and its light shadow are painted into the bitmap, so DWM has no opaque
+    // rectangle to draw its wide popup shadow around.
+    let icon_size = (ICON_W as f32 * metrics.scale).round() as i32;
+    let pad = (PAD as f32 * metrics.scale).round() as i32;
+    let icon_x = PANEL_RIGHT.load(Ordering::SeqCst) + pad - icon_size;
+    let icon_y = PANEL_TOP.load(Ordering::SeqCst) - pad;
+    let icon_host = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            class_name.as_ptr(),
+            icon_title.as_ptr(),
+            WS_POPUP,
+            icon_x,
+            icon_y,
+            icon_size,
+            icon_size,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null_mut(),
+        )
+    };
+    if icon_host.is_null() {
+        return;
+    }
+    ICON_HOST.store(icon_host as isize, Ordering::SeqCst);
+    crate::ui::quick_icon::apply(icon_host, icon_size, metrics.scale, None);
+
     let (ipc_tx, ipc_rx) = channel::<Command>();
     let webview = build_webview(host, ipc_tx);
     round_corners(host);
-    add_tray_icon(host);
+    add_tray_icon(icon_host);
 
-    // One place decides the panel's size and tells the page about it. Rust owns
-    // the expanded state now: the system owns the pointer during a drag, so the
-    // page cannot reliably tell a click from a drag by itself.
+    // One place decides which host is on screen. Rust owns the expanded state:
+    // the system owns the pointer during a drag, so the collapsed window has to
+    // tell a click from a drag by comparing its position afterwards.
     let apply_panel_state = |expanded: bool, webview: Option<&wry::WebView>| {
         EXPANDED.store(expanded, Ordering::SeqCst);
-        let metrics = Metrics {
-            scale: scale_for(host),
-        };
-        let (panel_w, panel_h) = metrics.panel();
-        let width = if expanded {
-            metrics.expanded()
+        if expanded {
+            let metrics = Metrics {
+                scale: scale_for(host),
+            };
+            let (_, panel_h) = metrics.panel();
+            let width = metrics.expanded();
+            let (x, y) = panel_origin(metrics, width);
+            unsafe {
+                SetWindowPos(host, HWND_TOPMOST, x, y, width, panel_h, SWP_NOACTIVATE);
+            }
+            if let Some(webview) = webview {
+                let _ = webview.set_bounds(wry_rect(width, panel_h));
+                let _ = webview.evaluate_script("window.seexExpanded && window.seexExpanded(true)");
+            }
         } else {
-            panel_w
-        };
-        let (x, y) = panel_origin(metrics, width);
+            place_icon(icon_host);
+            redraw_icon(icon_host);
+        }
+        let visible = SHOWN.load(Ordering::SeqCst);
         unsafe {
-            SetWindowPos(host, HWND_TOPMOST, x, y, width, panel_h, SWP_NOACTIVATE);
+            ShowWindow(
+                host,
+                if expanded && visible {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                },
+            );
+            ShowWindow(
+                icon_host,
+                if !expanded && visible {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                },
+            );
         }
-        if let Some(webview) = webview {
-            let _ = webview.set_bounds(wry_rect(width, panel_h));
-            let _ = webview.evaluate_script(&format!(
-                "window.seexExpanded && window.seexExpanded({})",
-                expanded
-            ));
-        }
-        PANEL_RIGHT.store(x + width, Ordering::SeqCst);
-        PANEL_TOP.store(y, Ordering::SeqCst);
     };
 
-    let mut shown = false;
+    let mut feedback_until: Option<Instant> = None;
+    apply_panel_state(false, webview.as_ref());
     loop {
         if CLICK_PENDING.swap(false, Ordering::SeqCst) {
             apply_panel_state(!EXPANDED.load(Ordering::SeqCst), webview.as_ref());
+        }
+        if let Some(until) = feedback_until {
+            if Instant::now() > until {
+                FEEDBACK.store(0, Ordering::SeqCst);
+                redraw_icon(icon_host);
+                feedback_until = None;
+            }
         }
 
         while let Ok(command) = ipc_rx.try_recv() {
@@ -230,6 +315,9 @@ fn run(receiver: Receiver<Command>) {
                 Command::Collapse => apply_panel_state(false, webview.as_ref()),
                 Command::Export(id) => {
                     let ok = run_export(&id);
+                    FEEDBACK.store(if ok { 1 } else { -1 }, Ordering::SeqCst);
+                    feedback_until = Some(Instant::now() + Duration::from_millis(2200));
+                    redraw_icon(icon_host);
                     if let Some(webview) = webview.as_ref() {
                         let _ = webview.evaluate_script(&format!(
                             "window.seexResult && window.seexResult({})",
@@ -237,7 +325,6 @@ fn run(receiver: Receiver<Command>) {
                         ));
                     }
                 }
-
                 _ => {}
             }
         }
@@ -245,32 +332,25 @@ fn run(receiver: Receiver<Command>) {
         while let Ok(command) = receiver.try_recv() {
             match command {
                 Command::Show => {
-                    if !shown {
-                        shown = true;
-                        let metrics = Metrics {
-                            scale: scale_for(host),
-                        };
-                        let (panel_w, panel_h) = metrics.panel();
-                        let (x, y) = panel_origin(metrics, panel_w);
-                        unsafe {
-                            SetWindowPos(
-                                host,
-                                HWND_TOPMOST,
-                                x,
-                                y,
-                                panel_w,
-                                panel_h,
-                                SWP_NOACTIVATE,
-                            );
-                            ShowWindow(host, SW_SHOWNOACTIVATE);
+                    if !SHOWN.swap(true, Ordering::SeqCst) {
+                        if EXPANDED.load(Ordering::SeqCst) {
+                            unsafe {
+                                ShowWindow(host, SW_SHOWNOACTIVATE);
+                            }
+                        } else {
+                            place_icon(icon_host);
+                            redraw_icon(icon_host);
+                            unsafe {
+                                ShowWindow(icon_host, SW_SHOWNOACTIVATE);
+                            }
                         }
                     }
                 }
                 Command::Hide => {
-                    if shown {
-                        shown = false;
+                    if SHOWN.swap(false, Ordering::SeqCst) {
                         unsafe {
                             ShowWindow(host, SW_HIDE);
+                            ShowWindow(icon_host, SW_HIDE);
                         }
                     }
                 }
@@ -311,14 +391,6 @@ fn build_webview(host: *mut core::ffi::c_void, commands: Sender<Command>) -> Opt
         .with_html(PANEL_HTML)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let message = request.body().trim().to_string();
-            // A press on the mark asks the window manager to take over. From
-            // here on the pointer is handled entirely by Win32's own modal move
-            // loop: no pointermove events, no IPC per frame, no WebView redraw
-            // in the path, so the window stays exactly under the cursor.
-            if message == "sysdrag" {
-                start_sys_drag(host);
-                return;
-            }
             let command = if message == "expand" {
                 Some(Command::Expand)
             } else if message == "collapse" {
@@ -387,27 +459,32 @@ fn run_export(id: &str) -> bool {
 /// button is still pressed, and it pumps the thread's messages itself, so the
 /// panel loop stays responsive for the whole drag.
 #[cfg(windows)]
-fn start_sys_drag(host: *mut core::ffi::c_void) {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SendMessageW};
-
+/// Records the card's screen origin when a caption drag begins. The collapsed
+/// host is larger than the card, so its rect has to be inset by the shadow pad.
+#[cfg(windows)]
+fn begin_drag(host: *mut core::ffi::c_void) {
     let mut rect = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
     unsafe {
         GetWindowRect(host, &mut rect);
     }
-    DRAG_ORIGIN_X.store(rect.left, Ordering::SeqCst);
-    DRAG_ORIGIN_Y.store(rect.top, Ordering::SeqCst);
+    let (left, top, _) = card_rect(host, &rect);
+    DRAG_ORIGIN_X.store(left, Ordering::SeqCst);
+    DRAG_ORIGIN_Y.store(top, Ordering::SeqCst);
+}
 
-    unsafe {
-        // WebView2 takes the native capture on pointerdown. While it holds it,
-        // DefWindowProc cannot start the move loop and returns at once.
-        ReleaseCapture();
-        let mut point = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut point);
-        let packed = ((point.y as u16 as isize) << 16) | (point.x as u16 as isize);
-        SendMessageW(host, WM_NCLBUTTONDOWN, HTCAPTION, packed);
-    }
+/// Converts a host window rect into card coordinates (left, top, right).
+#[cfg(windows)]
+fn card_rect(
+    host: *mut core::ffi::c_void,
+    rect: &windows_sys::Win32::Foundation::RECT,
+) -> (i32, i32, i32) {
+    let is_icon = host as isize == ICON_HOST.load(Ordering::SeqCst);
+    let pad = if is_icon {
+        (PAD as f32 * scale_for(host)).round() as i32
+    } else {
+        0
+    };
+    (rect.left + pad, rect.top + pad, rect.right - pad)
 }
 
 /// Runs after DefWindowProc's modal move loop returns. A caption drag that left
@@ -418,14 +495,41 @@ fn finish_sys_drag(host: *mut core::ffi::c_void) {
     unsafe {
         GetWindowRect(host, &mut rect);
     }
-    PANEL_RIGHT.store(rect.right, Ordering::SeqCst);
-    PANEL_TOP.store(rect.top, Ordering::SeqCst);
+    let (left, top, right) = card_rect(host, &rect);
+    PANEL_RIGHT.store(right, Ordering::SeqCst);
+    PANEL_TOP.store(top, Ordering::SeqCst);
 
-    let dx = (rect.left - DRAG_ORIGIN_X.load(Ordering::SeqCst)).abs();
-    let dy = (rect.top - DRAG_ORIGIN_Y.load(Ordering::SeqCst)).abs();
+    let dx = (left - DRAG_ORIGIN_X.load(Ordering::SeqCst)).abs();
+    let dy = (top - DRAG_ORIGIN_Y.load(Ordering::SeqCst)).abs();
     if dx + dy <= 4 {
         CLICK_PENDING.store(true, Ordering::SeqCst);
     }
+}
+
+/// Moves the collapsed layered window so the card painted inside it lines up
+/// with the expanded input window: same right edge, same top edge.
+#[cfg(windows)]
+fn place_icon(host: *mut core::ffi::c_void) {
+    let scale = scale_for(host);
+    let size = (ICON_W as f32 * scale).round() as i32;
+    let pad = (PAD as f32 * scale).round() as i32;
+    let x = PANEL_RIGHT.load(Ordering::SeqCst) + pad - size;
+    let y = PANEL_TOP.load(Ordering::SeqCst) - pad;
+    unsafe {
+        SetWindowPos(host, HWND_TOPMOST, x, y, size, size, SWP_NOACTIVATE);
+    }
+}
+
+#[cfg(windows)]
+fn redraw_icon(host: *mut core::ffi::c_void) {
+    let scale = scale_for(host);
+    let size = (ICON_W as f32 * scale).round() as i32;
+    let feedback = match FEEDBACK.load(Ordering::SeqCst) {
+        1 => Some(true),
+        -1 => Some(false),
+        _ => None,
+    };
+    crate::ui::quick_icon::apply(host, size, scale, feedback);
 }
 
 fn wry_rect(width: i32, height: i32) -> wry::Rect {
@@ -554,12 +658,12 @@ fn show_tray_menu(_host: *mut core::ffi::c_void) {}
 
 // ------------------------------------------------------------------ helpers
 
-/// Rounds the panel's corners.
+/// Rounds the expanded input window's corners.
 ///
-/// Win11 draws a wide soft shadow around every top-level popup and none of the
-/// usual switches (NCRENDERING_POLICY, TOOLWINDOW, layered alpha) remove it, so
-/// the card keeps its own very light CSS shadow and a 1px border instead of
-/// adding a second heavy one.
+/// Only the ordinary WebView host needs this — the collapsed widget already has
+/// rounded corners painted into its bitmap. Win11 draws a wide soft shadow
+/// around a top-level popup and none of the usual switches remove it, which is
+/// exactly why the collapsed widget no longer uses an opaque popup at all.
 #[cfg(windows)]
 fn round_corners(host: *mut core::ffi::c_void) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -659,7 +763,31 @@ unsafe extern "system" fn window_proc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_RBUTTONUP};
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, SendMessageW, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP,
+    };
+
+    let is_icon = hwnd as isize == ICON_HOST.load(Ordering::SeqCst);
+
+    // The layered icon host gets its pixels from UpdateLayeredWindow; letting
+    // DefWindowProc erase a background would overwrite that surface.
+    if is_icon && message == WM_ERASEBKGND {
+        return 1;
+    }
+
+    // A press on the collapsed card hands the pointer to the window manager's
+    // modal move loop. It is the same 1:1 system drag as before, just started
+    // from the layered window's own WndProc instead of a WebView IPC message.
+    if is_icon && message == WM_LBUTTONDOWN {
+        begin_drag(hwnd);
+        let mut point = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut point);
+        }
+        let packed = ((point.y as u16 as isize) << 16) | (point.x as u16 as isize);
+        return unsafe { SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, packed) } as isize;
+    }
 
     if message == WM_TRAY {
         let event = (lparam as u32) & 0xFFFF;
@@ -724,10 +852,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const PANEL_HTML: &str = r##"<!doctype html>
 <html><head><meta charset="utf-8">
 <style>
-  /* The bar fills the window; its width alone decides how much is visible.
-     Collapsed it shows just the centred mark, expanded it adds the input and
-     download button. A few transparent pixels are left around it so its own
-     light shadow has room to draw. */
+  /* The bar fills the expanded window: window width alone decides how much is
+     visible. The collapsed widget is a different, self-painted window. */
   html,body{margin:0;height:100%;overflow:hidden;background:transparent;
     font-family:"Segoe UI","Microsoft YaHei",sans-serif;}
   .bar{display:flex;align-items:center;gap:6px;
@@ -740,8 +866,7 @@ const PANEL_HTML: &str = r##"<!doctype html>
      1px border shows as a blue sliver beside the mark. */
   body:not(.expanded) input, body:not(.expanded) button{display:none;}
   .logo{position:relative;flex:none;width:40px;height:40px;display:grid;
-    place-items:center;border-radius:10px;cursor:grab;user-select:none;}
-  .logo:active{cursor:grabbing;}
+    place-items:center;border-radius:10px;cursor:pointer;user-select:none;}
   .logo:hover svg{opacity:.72;}
   .logo svg{width:26px;height:26px;pointer-events:none;}
   body:not(.expanded) .logo svg{width:28px;height:28px;}
@@ -758,7 +883,7 @@ const PANEL_HTML: &str = r##"<!doctype html>
 </style></head>
 <body>
 <div class="bar">
-  <div class="logo" id="logo" title="SeEx（拖动可移动）">
+  <div class="logo" id="logo" title="收起">
     <svg viewBox="0 0 1024 1024" fill="none">
       <circle cx="512" cy="512" r="450" stroke="#163b52" stroke-width="100"/>
       <path d="M512 217v589M512 806 252 546M512 806l260-260" stroke="#f26b38"
@@ -780,15 +905,9 @@ const PANEL_HTML: &str = r##"<!doctype html>
   const logo = document.getElementById('logo');
   const dot = document.getElementById('dot');
 
-  // The host owns dragging and the expanded state. A press only asks Windows to
-  // start a caption drag; the host decides afterwards whether that was a drag
-  // or a click. Keeping pointermove out of the page is what makes the window
-  // stay exactly under the cursor.
-  logo.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    post('sysdrag');
-    e.preventDefault();
-  });
+  // Dragging belongs to the separate collapsed window. In the expanded bar the
+  // mark is simply the button that folds it back.
+  logo.onclick = () => post('collapse');
   window.seexExpanded = (on) => {
     document.body.classList.toggle('expanded', on);
     if (on) setTimeout(() => part.focus(), 120);

@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod locale;
 pub mod pages;
 pub mod quick;
+pub mod quick_icon;
 pub mod theme;
 pub mod webview;
 

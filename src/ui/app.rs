@@ -348,6 +348,25 @@ fn window_is_minimized(_window: &Window) -> Option<bool> {
     None
 }
 
+/// Whether the main window is currently minimised. Found by title, the same way
+/// the DWM calls locate it.
+#[cfg(windows)]
+fn main_window_minimized() -> bool {
+    let title: Vec<u16> = app_title()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hwnd = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr())
+    };
+    !hwnd.is_null() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0 }
+}
+
+#[cfg(not(windows))]
+fn main_window_minimized() -> bool {
+    false
+}
+
 /// Rounds the window's corners the way Windows 11 and macOS do, by asking the
 /// compositor for the rounded preference. On older Windows the request is
 /// ignored, which leaves the square frame rather than failing.
@@ -508,6 +527,7 @@ impl SeexUi {
 
         let state = Arc::new(Mutex::new(initial));
         let (file_dialog_tx, file_dialog_rx) = mpsc::channel();
+        crate::ui::quick::init(Arc::clone(&state));
 
         // Debug builds can seed the queue so a page can be inspected without
         // typing into the import box first.
@@ -703,11 +723,22 @@ impl SeexUi {
         self.poll_file_dialog();
         self.process_config_save();
         self.sync_system_theme(cx);
+        self.sync_quick_panel();
         if let Some(show_until) = self.toast_state.show_until {
             if Instant::now() > show_until {
                 self.toast_state.message = None;
                 self.toast_state.show_until = None;
             }
+        }
+    }
+
+    /// The desktop quick panel appears while the main window is minimised and
+    /// goes away as soon as it is back.
+    fn sync_quick_panel(&mut self) {
+        if main_window_minimized() {
+            crate::ui::quick::show();
+        } else {
+            crate::ui::quick::hide();
         }
     }
 

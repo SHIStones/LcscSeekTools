@@ -10,6 +10,7 @@ pub mod components;
 pub mod fonts;
 pub mod locale;
 pub mod pages;
+pub mod quick;
 pub mod theme;
 pub mod webview;
 

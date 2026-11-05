@@ -706,6 +706,10 @@ const PANEL_HTML: &str = r##"<!doctype html>
   .bar{display:flex;align-items:center;gap:6px;width:100%;height:100%;
     box-sizing:border-box;padding:4px;overflow:hidden;background:#fff;
     border:1px solid #EDEDED;border-radius:12px;}
+  /* Collapsed, the input and button are removed from the layout entirely.
+     Left in, the input is squeezed to the window's right edge and its focused
+     1px border shows as a blue sliver beside the mark. */
+  body:not(.expanded) input, body:not(.expanded) button{display:none;}
   .logo{position:relative;flex:none;width:36px;height:36px;display:grid;
     place-items:center;border-radius:8px;cursor:pointer;user-select:none;}
   .logo:hover{background:#F5F5F5;}
@@ -779,6 +783,7 @@ const PANEL_HTML: &str = r##"<!doctype html>
     logo.releasePointerCapture(e.pointerId);
     if (moved) return;
     expanded = !expanded;
+    document.body.classList.toggle('expanded', expanded);
     post(expanded ? 'expand' : 'collapse');
     if (expanded) setTimeout(() => part.focus(), 120);
   });
@@ -792,7 +797,11 @@ const PANEL_HTML: &str = r##"<!doctype html>
   document.getElementById('go').onclick = submit;
   part.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submit();
-    if (e.key === 'Escape') { expanded = false; post('collapse'); }
+    if (e.key === 'Escape') {
+      expanded = false;
+      document.body.classList.remove('expanded');
+      post('collapse');
+    }
   });
 
   window.seexResult = (ok) => {

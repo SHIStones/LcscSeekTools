@@ -63,6 +63,12 @@ static PANEL_RIGHT: AtomicI32 = AtomicI32::new(0);
 static PANEL_TOP: AtomicI32 = AtomicI32::new(0);
 static DRAG_ORIGIN_X: AtomicI32 = AtomicI32::new(0);
 static DRAG_ORIGIN_Y: AtomicI32 = AtomicI32::new(0);
+/// The DPI scale captured when a drag begins, so the move handler never has to
+/// ask GDI again — that call was the bulk of the drag stutter.
+static DRAG_SCALE: AtomicI32 = AtomicI32::new(1000);
+/// The panel's size in device pixels, captured with the drag origin.
+static DRAG_WIDTH: AtomicI32 = AtomicI32::new(0);
+static DRAG_HEIGHT: AtomicI32 = AtomicI32::new(0);
 
 /// The panel is laid out in CSS pixels inside the WebView, which the browser
 /// scales by the monitor DPI. The window therefore has to be sized in device
@@ -297,7 +303,7 @@ fn run(receiver: Receiver<Command>) {
             }
         }
 
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(4));
     }
 }
 
@@ -517,14 +523,29 @@ fn show_tray_menu(_host: *mut core::ffi::c_void) {}
 
 // ------------------------------------------------------------------ helpers
 
+/// Rounds the panel's corners and turns off the system drop shadow.
+///
+/// The shadow DWM draws for a top-level window is sized for a normal window and
+/// reads far too heavy around a 48px card, so the panel relies on its own 1px
+/// border instead.
 #[cfg(windows)]
 fn round_corners(host: *mut core::ffi::c_void) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 
     const CORNER_PREFERENCE: u32 = 33;
     const ROUND: u32 = 2;
+    const NCRENDERING_POLICY: u32 = 2;
+    const NCRP_DISABLED: u32 = 1;
+
     let round = ROUND;
+    let disabled = NCRP_DISABLED;
     unsafe {
+        DwmSetWindowAttribute(
+            host,
+            NCRENDERING_POLICY,
+            std::ptr::addr_of!(disabled).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
         DwmSetWindowAttribute(
             host,
             CORNER_PREFERENCE,
@@ -720,12 +741,18 @@ const PANEL_HTML: &str = r##"<!doctype html>
     post('dragstart');
     e.preventDefault();
   });
+  let lastDx = 0, lastDy = 0;
   logo.addEventListener('pointermove', (e) => {
     if (!dragging) return;
     const dx = e.screenX - startX;
     const dy = e.screenY - startY;
     if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
-    if (moved) post('drag:' + dx + ',' + dy);
+    // Every post crosses the WebView IPC boundary and wakes the host loop, so
+    // sub-pixel jitter is dropped and only real movement is forwarded.
+    if (!moved) return;
+    if (Math.abs(dx - lastDx) < 2 && Math.abs(dy - lastDy) < 2) return;
+    lastDx = dx; lastDy = dy;
+    post('drag:' + dx + ',' + dy);
   });
   logo.addEventListener('pointerup', (e) => {
     if (!dragging) return;

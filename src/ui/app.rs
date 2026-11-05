@@ -749,6 +749,10 @@ impl SeexUi {
         if main_window_visible() {
             crate::ui::quick::hide();
         } else {
+            // The preview tab hosts a native browser window of its own; it does
+            // not disappear with the GPUI window, so it has to be put away by
+            // hand or it is left floating on the desktop.
+            crate::ui::webview::hide();
             crate::ui::quick::show();
         }
     }

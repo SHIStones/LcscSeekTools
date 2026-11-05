@@ -44,10 +44,6 @@ enum Command {
     Collapse,
     /// Export this part number with the current settings.
     Export(String),
-    /// A drag began: remember where the window is.
-    DragStart,
-    /// The pointer moved this far (in CSS pixels) since the drag began.
-    Drag(i32, i32),
 }
 
 static CHANNEL: OnceLock<Sender<Command>> = OnceLock::new();
@@ -229,40 +225,6 @@ fn run(receiver: Receiver<Command>) {
                         ));
                     }
                 }
-                Command::DragStart => {
-                    let mut rect =
-                        unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
-                    unsafe {
-                        GetWindowRect(host, &mut rect);
-                    }
-                    DRAG_ORIGIN_X.store(rect.left, Ordering::SeqCst);
-                    DRAG_ORIGIN_Y.store(rect.top, Ordering::SeqCst);
-                    DRAG_WIDTH.store(rect.right - rect.left, Ordering::SeqCst);
-                    DRAG_HEIGHT.store(rect.bottom - rect.top, Ordering::SeqCst);
-                    DRAG_SCALE.store((scale_for(host) * 1000.0) as i32, Ordering::SeqCst);
-                }
-                Command::Drag(dx, dy) => {
-                    let scale = DRAG_SCALE.load(Ordering::SeqCst) as f32 / 1000.0;
-                    let width = DRAG_WIDTH.load(Ordering::SeqCst);
-                    let height = DRAG_HEIGHT.load(Ordering::SeqCst);
-                    let x =
-                        DRAG_ORIGIN_X.load(Ordering::SeqCst) + (dx as f32 * scale).round() as i32;
-                    let y =
-                        DRAG_ORIGIN_Y.load(Ordering::SeqCst) + (dy as f32 * scale).round() as i32;
-                    unsafe {
-                        SetWindowPos(
-                            host,
-                            std::ptr::null_mut(),
-                            x,
-                            y,
-                            width,
-                            height,
-                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-                        );
-                        PANEL_RIGHT.store(x + width, Ordering::SeqCst);
-                        PANEL_TOP.store(y, Ordering::SeqCst);
-                    }
-                }
 
                 _ => {}
             }
@@ -312,7 +274,7 @@ fn run(receiver: Receiver<Command>) {
             }
         }
 
-        thread::sleep(Duration::from_millis(4));
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -337,20 +299,25 @@ fn build_webview(host: *mut core::ffi::c_void, commands: Sender<Command>) -> Opt
         .with_html(PANEL_HTML)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let message = request.body().trim().to_string();
+            // Drag moves are applied here rather than through the channel: the
+            // round trip cost a frame, which is what made dragging feel laggy.
+            if message == "dragstart" {
+                begin_drag(host);
+                return;
+            }
+            if let Some(rest) = message.strip_prefix("drag:") {
+                let mut parts = rest.split(',');
+                let dx = parts.next().and_then(|value| value.parse::<i32>().ok());
+                let dy = parts.next().and_then(|value| value.parse::<i32>().ok());
+                if let (Some(dx), Some(dy)) = (dx, dy) {
+                    apply_drag(host, dx, dy);
+                }
+                return;
+            }
             let command = if message == "expand" {
                 Some(Command::Expand)
             } else if message == "collapse" {
                 Some(Command::Collapse)
-            } else if message == "dragstart" {
-                Some(Command::DragStart)
-            } else if let Some(rest) = message.strip_prefix("drag:") {
-                let mut parts = rest.split(',');
-                let dx = parts.next().and_then(|value| value.parse::<i32>().ok());
-                let dy = parts.next().and_then(|value| value.parse::<i32>().ok());
-                match (dx, dy) {
-                    (Some(dx), Some(dy)) => Some(Command::Drag(dx, dy)),
-                    _ => None,
-                }
             } else {
                 message
                     .strip_prefix("export:")
@@ -405,6 +372,49 @@ fn run_export(id: &str) -> bool {
     crate::exporter::spawn_export(Arc::clone(state), request);
     true
 }
+
+/// Records where the window and the pointer were when a drag began.
+#[cfg(windows)]
+fn begin_drag(host: *mut core::ffi::c_void) {
+    let mut rect = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
+    unsafe {
+        GetWindowRect(host, &mut rect);
+    }
+    DRAG_ORIGIN_X.store(rect.left, Ordering::SeqCst);
+    DRAG_ORIGIN_Y.store(rect.top, Ordering::SeqCst);
+    DRAG_WIDTH.store(rect.right - rect.left, Ordering::SeqCst);
+    DRAG_HEIGHT.store(rect.bottom - rect.top, Ordering::SeqCst);
+    DRAG_SCALE.store((scale_for(host) * 1000.0) as i32, Ordering::SeqCst);
+}
+
+#[cfg(not(windows))]
+fn begin_drag(_host: *mut core::ffi::c_void) {}
+
+/// Moves the window by the pointer delta, in CSS pixels.
+#[cfg(windows)]
+fn apply_drag(host: *mut core::ffi::c_void, dx: i32, dy: i32) {
+    let scale = DRAG_SCALE.load(Ordering::SeqCst) as f32 / 1000.0;
+    let width = DRAG_WIDTH.load(Ordering::SeqCst);
+    let height = DRAG_HEIGHT.load(Ordering::SeqCst);
+    let x = DRAG_ORIGIN_X.load(Ordering::SeqCst) + (dx as f32 * scale).round() as i32;
+    let y = DRAG_ORIGIN_Y.load(Ordering::SeqCst) + (dy as f32 * scale).round() as i32;
+    unsafe {
+        SetWindowPos(
+            host,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+        );
+        PANEL_RIGHT.store(x + width, Ordering::SeqCst);
+        PANEL_TOP.store(y, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_drag(_host: *mut core::ffi::c_void, _dx: i32, _dy: i32) {}
 
 fn wry_rect(width: i32, height: i32) -> wry::Rect {
     wry::Rect {

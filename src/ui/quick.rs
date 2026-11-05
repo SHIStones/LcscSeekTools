@@ -733,8 +733,7 @@ const PANEL_HTML: &str = r##"<!doctype html>
   .bar{display:flex;align-items:center;gap:6px;
     width:calc(100% - 6px);height:calc(100% - 6px);margin:3px;
     box-sizing:border-box;padding:0;overflow:hidden;background:#fff;
-    border:1px solid #EDEDED;border-radius:12px;
-    box-shadow:0 1px 3px rgba(0,0,0,.10);}
+    border:1px solid #E5E5E5;border-radius:12px;}
   body:not(.expanded) .bar{justify-content:center;}
   /* Collapsed, the input and button are removed from the layout entirely.
      Left in, the input is squeezed to the window's right edge and its focused

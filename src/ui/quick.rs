@@ -237,24 +237,33 @@ fn run(receiver: Receiver<Command>) {
                     }
                     DRAG_ORIGIN_X.store(rect.left, Ordering::SeqCst);
                     DRAG_ORIGIN_Y.store(rect.top, Ordering::SeqCst);
+                    DRAG_WIDTH.store(rect.right - rect.left, Ordering::SeqCst);
+                    DRAG_HEIGHT.store(rect.bottom - rect.top, Ordering::SeqCst);
+                    DRAG_SCALE.store((scale_for(host) * 1000.0) as i32, Ordering::SeqCst);
                 }
                 Command::Drag(dx, dy) => {
-                    let scale = scale_for(host);
+                    let scale = DRAG_SCALE.load(Ordering::SeqCst) as f32 / 1000.0;
+                    let width = DRAG_WIDTH.load(Ordering::SeqCst);
+                    let height = DRAG_HEIGHT.load(Ordering::SeqCst);
                     let x =
                         DRAG_ORIGIN_X.load(Ordering::SeqCst) + (dx as f32 * scale).round() as i32;
                     let y =
                         DRAG_ORIGIN_Y.load(Ordering::SeqCst) + (dy as f32 * scale).round() as i32;
-                    let mut rect =
-                        unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
                     unsafe {
-                        GetWindowRect(host, &mut rect);
-                        let width = rect.right - rect.left;
-                        let height = rect.bottom - rect.top;
-                        SetWindowPos(host, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+                        SetWindowPos(
+                            host,
+                            std::ptr::null_mut(),
+                            x,
+                            y,
+                            width,
+                            height,
+                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                        );
                         PANEL_RIGHT.store(x + width, Ordering::SeqCst);
                         PANEL_TOP.store(y, Ordering::SeqCst);
                     }
                 }
+
                 _ => {}
             }
         }
@@ -673,7 +682,7 @@ fn utf16(value: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
+    GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
 };
 
 const PANEL_HTML: &str = r##"<!doctype html>

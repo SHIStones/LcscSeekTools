@@ -1,18 +1,21 @@
 //! The desktop quick panel: a small always-on-top window that appears once the
-//! main window is minimised, so one part number can be exported without
-//! restoring the app.
+//! main window is closed, so one part number can be exported without bringing
+//! the app back up.
 //!
-//! It follows the same recipe Snow Shot's floating palette uses: a native
-//! window created with `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` from the
-//! very first call, rather than a framework window whose style is rewritten
+//! It follows the same recipe Snow Shot's floating palette uses: a native window
+//! created with `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` from the very
+//! first call, rather than a framework window whose style is rewritten
 //! afterwards. The content is a small HTML page in a WebView, which is how the
 //! preview tab already works, so the panel is styled like the rest of the app.
+//!
+//! The same thread owns the notification-area icon: left click brings the main
+//! window back, right click offers 显示主窗口 / 退出.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::exporter::ExportRequest;
 use crate::monitor::MonitorState;
@@ -21,6 +24,45 @@ pub const PANEL_W: i32 = 48;
 pub const PANEL_H: i32 = 48;
 pub const EXPANDED_W: i32 = 320;
 const MARGIN: i32 = 24;
+
+const CLASS_NAME: &str = "SeExQuickPanel";
+const WINDOW_TITLE: &str = "SeEx Quick";
+
+const WM_TRAY: u32 = 0x8000 + 1; // WM_APP + 1
+const TRAY_ID: u32 = 1;
+const MENU_SHOW: usize = 1001;
+const MENU_QUIT: usize = 1002;
+const WM_COMMAND: u32 = 0x0111;
+const WM_CLOSE: u32 = 0x0010;
+
+enum Command {
+    Show,
+    Hide,
+    /// Widen or narrow the panel. The WebView is a child window of its own and
+    /// does not follow the host's size, so it has to be told separately.
+    Expand,
+    Collapse,
+    /// Export this part number with the current settings.
+    Export(String),
+    /// A drag began: remember where the window is.
+    DragStart,
+    /// The pointer moved this far (in CSS pixels) since the drag began.
+    Drag(i32, i32),
+}
+
+static CHANNEL: OnceLock<Sender<Command>> = OnceLock::new();
+static STATE: OnceLock<Arc<Mutex<MonitorState>>> = OnceLock::new();
+/// The main window, so the tray can bring it back and ask it to quit.
+static MAIN: AtomicIsize = AtomicIsize::new(0);
+/// Set when the tray's 退出 is chosen; the close handler reads it to let the
+/// window actually go.
+static QUIT: AtomicBool = AtomicBool::new(false);
+/// Where the panel sits. Zero means "not placed yet", which puts it at the
+/// bottom-right of the work area.
+static PANEL_RIGHT: AtomicI32 = AtomicI32::new(0);
+static PANEL_TOP: AtomicI32 = AtomicI32::new(0);
+static DRAG_ORIGIN_X: AtomicI32 = AtomicI32::new(0);
+static DRAG_ORIGIN_Y: AtomicI32 = AtomicI32::new(0);
 
 /// The panel is laid out in CSS pixels inside the WebView, which the browser
 /// scales by the monitor DPI. The window therefore has to be sized in device
@@ -47,50 +89,12 @@ impl Metrics {
     }
 }
 
-/// Device pixels per CSS pixel, read from the DC. The `HiDpi` module would say
-/// this directly, but it is not one of the windows-sys features this crate
-/// enables, and the GDI route needs nothing new.
-#[cfg(windows)]
-fn scale_for(host: *mut core::ffi::c_void) -> f32 {
-    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
-
-    unsafe {
-        let dc = GetDC(host);
-        if dc.is_null() {
-            return 1.0;
-        }
-        let dpi = GetDeviceCaps(dc, LOGPIXELSX as i32);
-        ReleaseDC(host, dc);
-        if dpi <= 0 { 1.0 } else { dpi as f32 / 96.0 }
-    }
-}
-
-#[cfg(windows)]
-fn system_scale() -> f32 {
-    scale_for(std::ptr::null_mut())
-}
-
-const CLASS_NAME: &str = "SeExQuickPanel";
-const WINDOW_TITLE: &str = "SeEx Quick";
-
-enum Command {
-    Show,
-    Hide,
-    /// Widen or narrow the panel. The WebView is a child window of its own and
-    /// does not follow the host's size, so it has to be told separately.
-    Expand,
-    Collapse,
-    /// Export this part number with the current settings.
-    Export(String),
-}
-
-static CHANNEL: OnceLock<Sender<Command>> = OnceLock::new();
-static STATE: OnceLock<Arc<Mutex<MonitorState>>> = OnceLock::new();
-static HWND: AtomicIsize = AtomicIsize::new(0);
-
-/// Remembers the state the panel exports with. Call once, before showing it.
-pub fn init(state: Arc<Mutex<MonitorState>>) {
+/// Starts the panel thread and remembers what it exports with. Call once, from
+/// the main window's constructor.
+pub fn init(state: Arc<Mutex<MonitorState>>, main_window: isize) {
     let _ = STATE.set(state);
+    MAIN.store(main_window, Ordering::SeqCst);
+    send(Command::Hide);
 }
 
 pub fn show() {
@@ -99,6 +103,11 @@ pub fn show() {
 
 pub fn hide() {
     send(Command::Hide);
+}
+
+/// Whether the tray has asked the app to exit.
+pub fn quit_requested() -> bool {
+    QUIT.load(Ordering::SeqCst)
 }
 
 fn send(command: Command) {
@@ -110,9 +119,10 @@ fn send(command: Command) {
     let _ = sender.send(command);
 }
 
+// ------------------------------------------------------------------- thread
+
 #[cfg(windows)]
 fn run(receiver: Receiver<Command>) {
-    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -134,7 +144,6 @@ fn run(receiver: Receiver<Command>) {
     }
 
     let mut class = unsafe { std::mem::zeroed::<WNDCLASSW>() };
-    class.style = 0;
     class.lpfnWndProc = Some(window_proc);
     class.hInstance = instance;
     class.hbrBackground = (COLOR_WINDOW + 1) as HBRUSH;
@@ -147,7 +156,8 @@ fn run(receiver: Receiver<Command>) {
         scale: system_scale(),
     };
     let (panel_w, panel_h) = metrics.panel();
-    let (x, y) = anchor(metrics, panel_w);
+    let (x, y) = panel_origin(metrics, panel_w);
+
     let host = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -167,14 +177,13 @@ fn run(receiver: Receiver<Command>) {
     if host.is_null() {
         return;
     }
-    HWND.store(host as isize, Ordering::SeqCst);
 
     let (ipc_tx, ipc_rx) = channel::<Command>();
     let webview = build_webview(host, ipc_tx);
     round_corners(host);
+    add_tray_icon(host);
 
     let mut shown = false;
-    let mut last_tick = Instant::now();
     loop {
         while let Ok(command) = ipc_rx.try_recv() {
             match command {
@@ -184,7 +193,7 @@ fn run(receiver: Receiver<Command>) {
                     };
                     let (_, panel_h) = metrics.panel();
                     let width = metrics.expanded();
-                    let (x, y) = anchor(metrics, width);
+                    let (x, y) = panel_origin(metrics, width);
                     unsafe {
                         SetWindowPos(host, HWND_TOPMOST, x, y, width, panel_h, SWP_NOACTIVATE);
                     }
@@ -197,7 +206,7 @@ fn run(receiver: Receiver<Command>) {
                         scale: scale_for(host),
                     };
                     let (panel_w, panel_h) = metrics.panel();
-                    let (x, y) = anchor(metrics, panel_w);
+                    let (x, y) = panel_origin(metrics, panel_w);
                     unsafe {
                         SetWindowPos(host, HWND_TOPMOST, x, y, panel_w, panel_h, SWP_NOACTIVATE);
                     }
@@ -205,7 +214,41 @@ fn run(receiver: Receiver<Command>) {
                         let _ = webview.set_bounds(wry_rect(panel_w, panel_h));
                     }
                 }
-                Command::Export(id) => run_export(&id),
+                Command::Export(id) => {
+                    let ok = run_export(&id);
+                    if let Some(webview) = webview.as_ref() {
+                        let _ = webview.evaluate_script(&format!(
+                            "window.seexResult && window.seexResult({})",
+                            if ok { "true" } else { "false" }
+                        ));
+                    }
+                }
+                Command::DragStart => {
+                    let mut rect =
+                        unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
+                    unsafe {
+                        GetWindowRect(host, &mut rect);
+                    }
+                    DRAG_ORIGIN_X.store(rect.left, Ordering::SeqCst);
+                    DRAG_ORIGIN_Y.store(rect.top, Ordering::SeqCst);
+                }
+                Command::Drag(dx, dy) => {
+                    let scale = scale_for(host);
+                    let x =
+                        DRAG_ORIGIN_X.load(Ordering::SeqCst) + (dx as f32 * scale).round() as i32;
+                    let y =
+                        DRAG_ORIGIN_Y.load(Ordering::SeqCst) + (dy as f32 * scale).round() as i32;
+                    let mut rect =
+                        unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
+                    unsafe {
+                        GetWindowRect(host, &mut rect);
+                        let width = rect.right - rect.left;
+                        let height = rect.bottom - rect.top;
+                        SetWindowPos(host, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+                        PANEL_RIGHT.store(x + width, Ordering::SeqCst);
+                        PANEL_TOP.store(y, Ordering::SeqCst);
+                    }
+                }
                 _ => {}
             }
         }
@@ -215,7 +258,11 @@ fn run(receiver: Receiver<Command>) {
                 Command::Show => {
                     if !shown {
                         shown = true;
-                        let (x, y) = anchor(metrics, panel_w);
+                        let metrics = Metrics {
+                            scale: scale_for(host),
+                        };
+                        let (panel_w, panel_h) = metrics.panel();
+                        let (x, y) = panel_origin(metrics, panel_w);
                         unsafe {
                             SetWindowPos(
                                 host,
@@ -250,15 +297,14 @@ fn run(receiver: Receiver<Command>) {
             }
         }
 
-        if last_tick.elapsed() >= Duration::from_millis(16) {
-            last_tick = Instant::now();
-            thread::sleep(Duration::from_millis(8));
-        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
 #[cfg(not(windows))]
 fn run(_receiver: Receiver<Command>) {}
+
+// ------------------------------------------------------------------- webview
 
 #[cfg(windows)]
 fn build_webview(host: *mut core::ffi::c_void, commands: Sender<Command>) -> Option<wry::WebView> {
@@ -275,22 +321,31 @@ fn build_webview(host: *mut core::ffi::c_void, commands: Sender<Command>) -> Opt
     wry::WebViewBuilder::new()
         .with_html(PANEL_HTML)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
-            let message = request.body().trim();
-            let command = match message {
-                "expand" => Some(Command::Expand),
-                "collapse" => Some(Command::Collapse),
-                other => other
+            let message = request.body().trim().to_string();
+            let command = if message == "expand" {
+                Some(Command::Expand)
+            } else if message == "collapse" {
+                Some(Command::Collapse)
+            } else if message == "dragstart" {
+                Some(Command::DragStart)
+            } else if let Some(rest) = message.strip_prefix("drag:") {
+                let mut parts = rest.split(',');
+                let dx = parts.next().and_then(|value| value.parse::<i32>().ok());
+                let dy = parts.next().and_then(|value| value.parse::<i32>().ok());
+                match (dx, dy) {
+                    (Some(dx), Some(dy)) => Some(Command::Drag(dx, dy)),
+                    _ => None,
+                }
+            } else {
+                message
                     .strip_prefix("export:")
-                    .map(|id| Command::Export(id.to_string())),
+                    .map(|id| Command::Export(id.to_string()))
             };
             if let Some(command) = command {
                 let _ = commands.send(command);
             }
         })
-        .with_bounds(wry::Rect {
-            position: wry::dpi::Position::Physical(wry::dpi::PhysicalPosition::new(0, 0)),
-            size: wry::dpi::Size::Physical(wry::dpi::PhysicalSize::new(width, height)),
-        })
+        .with_bounds(wry_rect(width as i32, height as i32))
         .build_as_child(&handle)
         .ok()
 }
@@ -303,26 +358,39 @@ fn build_webview(
     None
 }
 
-/// Exports one id with whatever the settings page currently says.
-fn run_export(id: &str) {
+/// Exports one id with whatever the settings page currently says, and records it
+/// in the history so the run is visible once the window comes back.
+fn run_export(id: &str) -> bool {
     let ids = crate::extract::extract_lcsc_ids(id);
     if ids.is_empty() {
-        return;
+        return false;
     }
     let Some(state) = STATE.get() else {
-        return;
+        return false;
     };
     let request = state
         .lock()
         .ok()
-        .map(|state| ExportRequest::from_state(&state, ids));
-    if let Some(request) = request {
-        crate::exporter::spawn_export(Arc::clone(state), request);
+        .map(|state| ExportRequest::from_state(&state, ids.clone()));
+    let Some(request) = request else {
+        return false;
+    };
+
+    if let Ok(mut state) = state.lock() {
+        let stamp = chrono::Local::now().format("%H:%M:%S").to_string();
+        let label = crate::ui::locale::t("Quick export: ", "快速导出: ");
+        state
+            .history
+            .insert(0, (stamp, format!("{label}{}", ids.join(", "))));
+        if state.history.len() > 50 {
+            state.history.pop();
+        }
     }
+
+    crate::exporter::spawn_export(Arc::clone(state), request);
+    true
 }
 
-/// The bounds the WebView controller should take. Physical pixels, because that
-/// is what the controller is sized in.
 fn wry_rect(width: i32, height: i32) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::Position::Physical(wry::dpi::PhysicalPosition::new(0, 0)),
@@ -332,6 +400,122 @@ fn wry_rect(width: i32, height: i32) -> wry::Rect {
         )),
     }
 }
+
+// --------------------------------------------------------------------- tray
+
+#[cfg(windows)]
+fn add_tray_icon(host: *mut core::ffi::c_void) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
+
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let mut icon = unsafe { LoadIconW(instance, 1usize as *const u16) };
+    if icon.is_null() {
+        icon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
+    }
+
+    let mut data = unsafe { std::mem::zeroed::<NOTIFYICONDATAW>() };
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = host;
+    data.uID = TRAY_ID;
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    data.uCallbackMessage = WM_TRAY;
+    data.hIcon = icon;
+    for (slot, value) in data.szTip.iter_mut().zip(utf16("SeEx").iter()) {
+        *slot = *value;
+    }
+    unsafe {
+        Shell_NotifyIconW(NIM_ADD, &data);
+    }
+}
+
+#[cfg(not(windows))]
+fn add_tray_icon(_host: *mut core::ffi::c_void) {}
+
+#[cfg(windows)]
+fn remove_tray_icon(host: *mut core::ffi::c_void) {
+    use windows_sys::Win32::UI::Shell::{NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
+
+    let mut data = unsafe { std::mem::zeroed::<NOTIFYICONDATAW>() };
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = host;
+    data.uID = TRAY_ID;
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &data);
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_tray_icon(_host: *mut core::ffi::c_void) {}
+
+#[cfg(windows)]
+fn show_main_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+
+    let main = MAIN.load(Ordering::SeqCst) as *mut core::ffi::c_void;
+    if main.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(main, SW_RESTORE);
+        ShowWindow(main, SW_SHOW);
+        SetForegroundWindow(main);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_main_window() {}
+
+#[cfg(windows)]
+fn show_tray_menu(host: *mut core::ffi::c_void) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
+        PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+        TrackPopupMenu, WM_NULL,
+    };
+
+    let show = utf16(crate::ui::locale::t("Show SeEx", "显示主窗口"));
+    let quit = utf16(crate::ui::locale::t("Quit", "退出"));
+
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        AppendMenuW(menu, MF_STRING, MENU_SHOW, show.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, MENU_QUIT, quit.as_ptr());
+
+        let mut point = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+
+        // The menu dismisses itself as soon as another window takes focus, so
+        // the host has to be foreground while it is up.
+        SetForegroundWindow(host);
+        TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            host,
+            std::ptr::null(),
+        );
+        PostMessageW(host, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_tray_menu(_host: *mut core::ffi::c_void) {}
+
+// ------------------------------------------------------------------ helpers
 
 #[cfg(windows)]
 fn round_corners(host: *mut core::ffi::c_void) {
@@ -353,10 +537,31 @@ fn round_corners(host: *mut core::ffi::c_void) {
 #[cfg(not(windows))]
 fn round_corners(_host: *mut core::ffi::c_void) {}
 
-/// Bottom-right of the work area, clear of the taskbar. The width is taken into
-/// account so the panel keeps its right edge when it widens.
+/// Device pixels per CSS pixel, read from the DC. The `HiDpi` module would say
+/// this directly, but it is not one of the windows-sys features this crate
+/// enables, and the GDI route needs nothing new.
 #[cfg(windows)]
-fn anchor(metrics: Metrics, width: i32) -> (i32, i32) {
+fn scale_for(host: *mut core::ffi::c_void) -> f32 {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, LOGPIXELSX, ReleaseDC};
+
+    unsafe {
+        let dc = GetDC(host);
+        if dc.is_null() {
+            return 1.0;
+        }
+        let dpi = GetDeviceCaps(dc, LOGPIXELSX as i32);
+        ReleaseDC(host, dc);
+        if dpi <= 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+}
+
+#[cfg(windows)]
+fn system_scale() -> f32 {
+    scale_for(std::ptr::null_mut())
+}
+
+#[cfg(windows)]
+fn work_area() -> (i32, i32, i32, i32) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
 
@@ -370,18 +575,28 @@ fn anchor(metrics: Metrics, width: i32) -> (i32, i32) {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, std::ptr::addr_of_mut!(rect).cast(), 0)
     };
     if ok == 0 {
-        return (1200, 800);
+        (0, 0, 1280, 800)
+    } else {
+        (rect.left, rect.top, rect.right, rect.bottom)
     }
-    let (_, panel_h) = metrics.panel();
-    (
-        rect.right - width - metrics.margin(),
-        rect.bottom - panel_h - metrics.margin(),
-    )
 }
 
-#[cfg(not(windows))]
-fn anchor(_metrics: Metrics, _width: i32) -> (i32, i32) {
-    (1200, 800)
+/// Top-left of the panel for `width`: the stored position once the user has
+/// dragged it, the bottom-right corner of the work area until then.
+#[cfg(windows)]
+fn panel_origin(metrics: Metrics, width: i32) -> (i32, i32) {
+    let right = PANEL_RIGHT.load(Ordering::SeqCst);
+    let top = PANEL_TOP.load(Ordering::SeqCst);
+    if right == 0 {
+        let (_, _, area_right, area_bottom) = work_area();
+        let (_, panel_h) = metrics.panel();
+        (
+            area_right - width - metrics.margin(),
+            area_bottom - panel_h - metrics.margin(),
+        )
+    } else {
+        (right - width, top)
+    }
 }
 
 #[cfg(windows)]
@@ -391,6 +606,41 @@ unsafe extern "system" fn window_proc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_RBUTTONUP};
+
+    if message == WM_TRAY {
+        let event = (lparam as u32) & 0xFFFF;
+        if event == WM_LBUTTONUP {
+            show_main_window();
+        } else if event == WM_RBUTTONUP {
+            show_tray_menu(hwnd);
+        }
+        return 0;
+    }
+
+    if message == WM_COMMAND {
+        match wparam & 0xFFFF {
+            MENU_SHOW => {
+                show_main_window();
+                return 0;
+            }
+            MENU_QUIT => {
+                QUIT.store(true, Ordering::SeqCst);
+                remove_tray_icon(hwnd);
+                let main = MAIN.load(Ordering::SeqCst) as *mut core::ffi::c_void;
+                if !main.is_null() {
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            main, WM_CLOSE, 0, 0,
+                        );
+                    }
+                }
+                return 0;
+            }
+            _ => {}
+        }
+    }
+
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, message, wparam, lparam)
     }
@@ -401,7 +651,9 @@ fn utf16(value: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
+};
 
 const PANEL_HTML: &str = r##"<!doctype html>
 <html><head><meta charset="utf-8">
@@ -414,10 +666,12 @@ const PANEL_HTML: &str = r##"<!doctype html>
   .bar{display:flex;align-items:center;gap:6px;width:100%;height:100%;
     box-sizing:border-box;padding:4px;overflow:hidden;background:#fff;
     border:1px solid #EDEDED;border-radius:12px;}
-  .logo{flex:none;width:36px;height:36px;display:grid;place-items:center;
-    border-radius:8px;cursor:pointer;}
+  .logo{position:relative;flex:none;width:36px;height:36px;display:grid;
+    place-items:center;border-radius:8px;cursor:pointer;user-select:none;}
   .logo:hover{background:#F5F5F5;}
-  .logo svg{width:20px;height:20px;}
+  .logo svg{width:20px;height:20px;pointer-events:none;}
+  .dot{position:absolute;top:2px;right:2px;width:7px;height:7px;border-radius:50%;
+    background:#52C41A;opacity:0;transition:opacity .15s;}
   input{flex:1;min-width:0;height:32px;box-sizing:border-box;border:1px solid #D9D9D9;
     border-radius:6px;padding:0 8px;font-size:13px;color:#1F1F1F;outline:none;
     background:#fff;}
@@ -429,12 +683,13 @@ const PANEL_HTML: &str = r##"<!doctype html>
 </style></head>
 <body>
 <div class="bar">
-  <div class="logo" id="logo" title="SeEx">
+  <div class="logo" id="logo" title="SeEx（拖动可移动）">
     <svg viewBox="0 0 1024 1024" fill="none">
       <circle cx="512" cy="512" r="450" stroke="#163b52" stroke-width="100"/>
       <path d="M512 217v589M512 806 252 546M512 806l260-260" stroke="#f26b38"
             stroke-width="100" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
+    <span class="dot" id="dot"></span>
   </div>
   <input id="part" placeholder="输入编号，如 C2040" autocomplete="off" spellcheck="false">
   <button id="go" title="下载">
@@ -447,12 +702,41 @@ const PANEL_HTML: &str = r##"<!doctype html>
 <script>
   const post = (m) => { if (window.ipc) window.ipc.postMessage(m); };
   const part = document.getElementById('part');
+  const logo = document.getElementById('logo');
+  const dot = document.getElementById('dot');
+
   let expanded = false;
-  document.getElementById('logo').onclick = () => {
+  let dragging = false;
+  let startX = 0, startY = 0, moved = false;
+
+  // Pointer capture keeps the moves coming once the cursor leaves this 48px
+  // window; plain mousemove listeners stop firing at the window edge.
+  logo.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    moved = false;
+    startX = e.screenX;
+    startY = e.screenY;
+    logo.setPointerCapture(e.pointerId);
+    post('dragstart');
+    e.preventDefault();
+  });
+  logo.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dx = e.screenX - startX;
+    const dy = e.screenY - startY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    if (moved) post('drag:' + dx + ',' + dy);
+  });
+  logo.addEventListener('pointerup', (e) => {
+    if (!dragging) return;
+    dragging = false;
+    logo.releasePointerCapture(e.pointerId);
+    if (moved) return;
     expanded = !expanded;
     post(expanded ? 'expand' : 'collapse');
     if (expanded) setTimeout(() => part.focus(), 120);
-  };
+  });
+
   const submit = () => {
     const value = part.value.trim();
     if (!value) return;
@@ -462,7 +746,14 @@ const PANEL_HTML: &str = r##"<!doctype html>
   document.getElementById('go').onclick = submit;
   part.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submit();
-    if (e.key === 'Escape') document.getElementById('logo').click();
+    if (e.key === 'Escape') { expanded = false; post('collapse'); }
   });
+
+  window.seexResult = (ok) => {
+    dot.style.background = ok ? '#52C41A' : '#FF4D4F';
+    dot.style.opacity = '1';
+    clearTimeout(window.__seexDot);
+    window.__seexDot = setTimeout(() => { dot.style.opacity = '0'; }, 2200);
+  };
 </script>
 </body></html>"##;

@@ -328,30 +328,43 @@ pub fn apply_always_on_top(pinned: bool) {
 #[cfg(not(windows))]
 pub fn apply_always_on_top(_pinned: bool) {}
 
-/// Whether the window is currently minimised, or `None` if the handle is not a
-/// Win32 one.
+/// The raw handle of a GPUI window, for the Win32 calls that need one.
 #[cfg(windows)]
-fn window_is_minimized(window: &Window) -> Option<bool> {
+fn window_hwnd(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return None;
     };
-    let iconic =
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(handle.hwnd.get() as _) };
-    Some(iconic != 0)
+    Some(handle.hwnd.get())
 }
 
 #[cfg(not(windows))]
-fn window_is_minimized(_window: &Window) -> Option<bool> {
+fn window_hwnd(_window: &Window) -> Option<isize> {
     None
 }
 
-/// Whether the main window is currently minimised. Found by title, the same way
-/// the DWM calls locate it.
+/// Hides the window without closing it: the process keeps running behind the
+/// tray icon.
 #[cfg(windows)]
-fn main_window_minimized() -> bool {
+fn hide_window(window: &Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+
+    if let Some(hwnd) = window_hwnd(window) {
+        unsafe {
+            ShowWindow(hwnd as _, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_window(_window: &Window) {}
+
+/// Whether the main window is on screen. A hidden window is what puts the quick
+/// panel up; a merely minimised one does not.
+#[cfg(windows)]
+fn main_window_visible() -> bool {
     let title: Vec<u16> = app_title()
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -359,12 +372,13 @@ fn main_window_minimized() -> bool {
     let hwnd = unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr())
     };
-    !hwnd.is_null() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0 }
+    !hwnd.is_null()
+        && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 }
 }
 
 #[cfg(not(windows))]
-fn main_window_minimized() -> bool {
-    false
+fn main_window_visible() -> bool {
+    true
 }
 
 /// Rounds the window's corners the way Windows 11 and macOS do, by asking the
@@ -507,17 +521,14 @@ pub fn mono_font(installed: &[String]) -> &'static str {
 
 impl SeexUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The close button minimises instead of quitting. Quitting happens from
-        // the taskbar's own "close window", which arrives here with the window
-        // already iconic — that is the one case where the close is let through.
+        // Closing hides the window and leaves the tray icon behind; only the
+        // tray's 退出 lets the close through.
         window.on_window_should_close(cx, |window, _cx| {
-            if let Some(minimized) = window_is_minimized(window) {
-                if !minimized {
-                    window.minimize_window();
-                    return false;
-                }
+            if crate::ui::quick::quit_requested() {
+                return true;
             }
-            true
+            hide_window(window);
+            false
         });
 
         let config = AppConfig::load();
@@ -527,7 +538,7 @@ impl SeexUi {
 
         let state = Arc::new(Mutex::new(initial));
         let (file_dialog_tx, file_dialog_rx) = mpsc::channel();
-        crate::ui::quick::init(Arc::clone(&state));
+        crate::ui::quick::init(Arc::clone(&state), window_hwnd(window).unwrap_or(0));
 
         // Debug builds can seed the queue so a page can be inspected without
         // typing into the import box first.
@@ -732,13 +743,13 @@ impl SeexUi {
         }
     }
 
-    /// The desktop quick panel appears while the main window is minimised and
+    /// The desktop quick panel stands in for the window while it is hidden, and
     /// goes away as soon as it is back.
     fn sync_quick_panel(&mut self) {
-        if main_window_minimized() {
-            crate::ui::quick::show();
-        } else {
+        if main_window_visible() {
             crate::ui::quick::hide();
+        } else {
+            crate::ui::quick::show();
         }
     }
 

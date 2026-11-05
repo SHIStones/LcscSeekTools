@@ -34,6 +34,11 @@ const MENU_SHOW: usize = 1001;
 const MENU_QUIT: usize = 1002;
 const WM_COMMAND: u32 = 0x0111;
 const WM_CLOSE: u32 = 0x0010;
+/// Asking DefWindowProc to handle a caption press hands the move to the window
+/// manager: it pumps its own modal loop and moves the window in lockstep with
+/// the pointer, without any WebView event or IPC in the path.
+const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const HTCAPTION: usize = 2;
 
 enum Command {
     Show,
@@ -57,14 +62,13 @@ static QUIT: AtomicBool = AtomicBool::new(false);
 /// bottom-right of the work area.
 static PANEL_RIGHT: AtomicI32 = AtomicI32::new(0);
 static PANEL_TOP: AtomicI32 = AtomicI32::new(0);
+/// Where the window was when the caption drag began. Comparing it with the
+/// position afterwards tells a click (open the input) from a drag (move only).
 static DRAG_ORIGIN_X: AtomicI32 = AtomicI32::new(0);
 static DRAG_ORIGIN_Y: AtomicI32 = AtomicI32::new(0);
-/// The DPI scale captured when a drag begins, so the move handler never has to
-/// ask GDI again — that call was the bulk of the drag stutter.
-static DRAG_SCALE: AtomicI32 = AtomicI32::new(1000);
-/// The panel's size in device pixels, captured with the drag origin.
-static DRAG_WIDTH: AtomicI32 = AtomicI32::new(0);
-static DRAG_HEIGHT: AtomicI32 = AtomicI32::new(0);
+/// Set by the window procedure when the caption drag ends without moving.
+static CLICK_PENDING: AtomicBool = AtomicBool::new(false);
+static EXPANDED: AtomicBool = AtomicBool::new(false);
 
 /// The panel is laid out in CSS pixels inside the WebView, which the browser
 /// scales by the monitor DPI. The window therefore has to be sized in device
@@ -185,37 +189,45 @@ fn run(receiver: Receiver<Command>) {
     round_corners(host);
     add_tray_icon(host);
 
+    // One place decides the panel's size and tells the page about it. Rust owns
+    // the expanded state now: the system owns the pointer during a drag, so the
+    // page cannot reliably tell a click from a drag by itself.
+    let apply_panel_state = |expanded: bool, webview: Option<&wry::WebView>| {
+        EXPANDED.store(expanded, Ordering::SeqCst);
+        let metrics = Metrics {
+            scale: scale_for(host),
+        };
+        let (panel_w, panel_h) = metrics.panel();
+        let width = if expanded {
+            metrics.expanded()
+        } else {
+            panel_w
+        };
+        let (x, y) = panel_origin(metrics, width);
+        unsafe {
+            SetWindowPos(host, HWND_TOPMOST, x, y, width, panel_h, SWP_NOACTIVATE);
+        }
+        if let Some(webview) = webview {
+            let _ = webview.set_bounds(wry_rect(width, panel_h));
+            let _ = webview.evaluate_script(&format!(
+                "window.seexExpanded && window.seexExpanded({})",
+                expanded
+            ));
+        }
+        PANEL_RIGHT.store(x + width, Ordering::SeqCst);
+        PANEL_TOP.store(y, Ordering::SeqCst);
+    };
+
     let mut shown = false;
     loop {
+        if CLICK_PENDING.swap(false, Ordering::SeqCst) {
+            apply_panel_state(!EXPANDED.load(Ordering::SeqCst), webview.as_ref());
+        }
+
         while let Ok(command) = ipc_rx.try_recv() {
             match command {
-                Command::Expand => {
-                    let metrics = Metrics {
-                        scale: scale_for(host),
-                    };
-                    let (_, panel_h) = metrics.panel();
-                    let width = metrics.expanded();
-                    let (x, y) = panel_origin(metrics, width);
-                    unsafe {
-                        SetWindowPos(host, HWND_TOPMOST, x, y, width, panel_h, SWP_NOACTIVATE);
-                    }
-                    if let Some(webview) = webview.as_ref() {
-                        let _ = webview.set_bounds(wry_rect(width, panel_h));
-                    }
-                }
-                Command::Collapse => {
-                    let metrics = Metrics {
-                        scale: scale_for(host),
-                    };
-                    let (panel_w, panel_h) = metrics.panel();
-                    let (x, y) = panel_origin(metrics, panel_w);
-                    unsafe {
-                        SetWindowPos(host, HWND_TOPMOST, x, y, panel_w, panel_h, SWP_NOACTIVATE);
-                    }
-                    if let Some(webview) = webview.as_ref() {
-                        let _ = webview.set_bounds(wry_rect(panel_w, panel_h));
-                    }
-                }
+                Command::Expand => apply_panel_state(true, webview.as_ref()),
+                Command::Collapse => apply_panel_state(false, webview.as_ref()),
                 Command::Export(id) => {
                     let ok = run_export(&id);
                     if let Some(webview) = webview.as_ref() {
@@ -299,19 +311,12 @@ fn build_webview(host: *mut core::ffi::c_void, commands: Sender<Command>) -> Opt
         .with_html(PANEL_HTML)
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let message = request.body().trim().to_string();
-            // Drag moves are applied here rather than through the channel: the
-            // round trip cost a frame, which is what made dragging feel laggy.
-            if message == "dragstart" {
-                begin_drag(host);
-                return;
-            }
-            if let Some(rest) = message.strip_prefix("drag:") {
-                let mut parts = rest.split(',');
-                let dx = parts.next().and_then(|value| value.parse::<i32>().ok());
-                let dy = parts.next().and_then(|value| value.parse::<i32>().ok());
-                if let (Some(dx), Some(dy)) = (dx, dy) {
-                    apply_drag(host, dx, dy);
-                }
+            // A press on the mark asks the window manager to take over. From
+            // here on the pointer is handled entirely by Win32's own modal move
+            // loop: no pointermove events, no IPC per frame, no WebView redraw
+            // in the path, so the window stays exactly under the cursor.
+            if message == "sysdrag" {
+                start_sys_drag(host);
                 return;
             }
             let command = if message == "expand" {
@@ -373,48 +378,55 @@ fn run_export(id: &str) -> bool {
     true
 }
 
-/// Records where the window and the pointer were when a drag began.
+/// Hands a press on the mark to the window manager.
+///
+/// `WM_NCLBUTTONDOWN` with `HTCAPTION` makes DefWindowProc enter its own modal
+/// move loop. That loop lives in the window manager and moves the window in
+/// lockstep with the pointer, so no DOM event, IPC hop or WebView redraw is
+/// involved. The call is synchronous: the modal loop has to start while the
+/// button is still pressed, and it pumps the thread's messages itself, so the
+/// panel loop stays responsive for the whole drag.
 #[cfg(windows)]
-fn begin_drag(host: *mut core::ffi::c_void) {
+fn start_sys_drag(host: *mut core::ffi::c_void) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SendMessageW};
+
     let mut rect = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
     unsafe {
         GetWindowRect(host, &mut rect);
     }
     DRAG_ORIGIN_X.store(rect.left, Ordering::SeqCst);
     DRAG_ORIGIN_Y.store(rect.top, Ordering::SeqCst);
-    DRAG_WIDTH.store(rect.right - rect.left, Ordering::SeqCst);
-    DRAG_HEIGHT.store(rect.bottom - rect.top, Ordering::SeqCst);
-    DRAG_SCALE.store((scale_for(host) * 1000.0) as i32, Ordering::SeqCst);
-}
 
-#[cfg(not(windows))]
-fn begin_drag(_host: *mut core::ffi::c_void) {}
-
-/// Moves the window by the pointer delta, in CSS pixels.
-#[cfg(windows)]
-fn apply_drag(host: *mut core::ffi::c_void, dx: i32, dy: i32) {
-    let scale = DRAG_SCALE.load(Ordering::SeqCst) as f32 / 1000.0;
-    let width = DRAG_WIDTH.load(Ordering::SeqCst);
-    let height = DRAG_HEIGHT.load(Ordering::SeqCst);
-    let x = DRAG_ORIGIN_X.load(Ordering::SeqCst) + (dx as f32 * scale).round() as i32;
-    let y = DRAG_ORIGIN_Y.load(Ordering::SeqCst) + (dy as f32 * scale).round() as i32;
     unsafe {
-        SetWindowPos(
-            host,
-            std::ptr::null_mut(),
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
-        );
-        PANEL_RIGHT.store(x + width, Ordering::SeqCst);
-        PANEL_TOP.store(y, Ordering::SeqCst);
+        // WebView2 takes the native capture on pointerdown. While it holds it,
+        // DefWindowProc cannot start the move loop and returns at once.
+        ReleaseCapture();
+        let mut point = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+        let packed = ((point.y as u16 as isize) << 16) | (point.x as u16 as isize);
+        SendMessageW(host, WM_NCLBUTTONDOWN, HTCAPTION, packed);
     }
 }
 
-#[cfg(not(windows))]
-fn apply_drag(_host: *mut core::ffi::c_void, _dx: i32, _dy: i32) {}
+/// Runs after DefWindowProc's modal move loop returns. A caption drag that left
+/// the window where it was is a click, so the panel opens instead.
+#[cfg(windows)]
+fn finish_sys_drag(host: *mut core::ffi::c_void) {
+    let mut rect = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::RECT>() };
+    unsafe {
+        GetWindowRect(host, &mut rect);
+    }
+    PANEL_RIGHT.store(rect.right, Ordering::SeqCst);
+    PANEL_TOP.store(rect.top, Ordering::SeqCst);
+
+    let dx = (rect.left - DRAG_ORIGIN_X.load(Ordering::SeqCst)).abs();
+    let dy = (rect.top - DRAG_ORIGIN_Y.load(Ordering::SeqCst)).abs();
+    if dx + dy <= 4 {
+        CLICK_PENDING.store(true, Ordering::SeqCst);
+    }
+}
 
 fn wry_rect(width: i32, height: i32) -> wry::Rect {
     wry::Rect {
@@ -681,6 +693,19 @@ unsafe extern "system" fn window_proc(
         }
     }
 
+    if message == WM_NCLBUTTONDOWN && wparam == HTCAPTION {
+        // DefWindowProc blocks inside the window manager's move loop until the
+        // button is released; the panel thread's own loop keeps being pumped by
+        // that modal loop, so nothing stalls.
+        let result = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(
+                hwnd, message, wparam, lparam,
+            )
+        };
+        finish_sys_drag(hwnd);
+        return result;
+    }
+
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, message, wparam, lparam)
     }
@@ -692,7 +717,7 @@ fn utf16(value: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos,
 };
 
 const PANEL_HTML: &str = r##"<!doctype html>
@@ -711,7 +736,8 @@ const PANEL_HTML: &str = r##"<!doctype html>
      1px border shows as a blue sliver beside the mark. */
   body:not(.expanded) input, body:not(.expanded) button{display:none;}
   .logo{position:relative;flex:none;width:36px;height:36px;display:grid;
-    place-items:center;border-radius:8px;cursor:pointer;user-select:none;}
+    place-items:center;border-radius:8px;cursor:grab;user-select:none;}
+  .logo:active{cursor:grabbing;}
   .logo:hover{background:#F5F5F5;}
   .logo svg{width:20px;height:20px;pointer-events:none;}
   .dot{position:absolute;top:2px;right:2px;width:7px;height:7px;border-radius:50%;
@@ -749,44 +775,19 @@ const PANEL_HTML: &str = r##"<!doctype html>
   const logo = document.getElementById('logo');
   const dot = document.getElementById('dot');
 
-  let expanded = false;
-  let dragging = false;
-  let startX = 0, startY = 0, moved = false;
-
-  // Pointer capture keeps the moves coming once the cursor leaves this 48px
-  // window; plain mousemove listeners stop firing at the window edge.
+  // The host owns dragging and the expanded state. A press only asks Windows to
+  // start a caption drag; the host decides afterwards whether that was a drag
+  // or a click. Keeping pointermove out of the page is what makes the window
+  // stay exactly under the cursor.
   logo.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    moved = false;
-    startX = e.screenX;
-    startY = e.screenY;
-    logo.setPointerCapture(e.pointerId);
-    post('dragstart');
+    if (e.button !== 0) return;
+    post('sysdrag');
     e.preventDefault();
   });
-  let lastDx = 0, lastDy = 0;
-  logo.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    const dx = e.screenX - startX;
-    const dy = e.screenY - startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
-    // Every post crosses the WebView IPC boundary and wakes the host loop, so
-    // sub-pixel jitter is dropped and only real movement is forwarded.
-    if (!moved) return;
-    if (Math.abs(dx - lastDx) < 2 && Math.abs(dy - lastDy) < 2) return;
-    lastDx = dx; lastDy = dy;
-    post('drag:' + dx + ',' + dy);
-  });
-  logo.addEventListener('pointerup', (e) => {
-    if (!dragging) return;
-    dragging = false;
-    logo.releasePointerCapture(e.pointerId);
-    if (moved) return;
-    expanded = !expanded;
-    document.body.classList.toggle('expanded', expanded);
-    post(expanded ? 'expand' : 'collapse');
-    if (expanded) setTimeout(() => part.focus(), 120);
-  });
+  window.seexExpanded = (on) => {
+    document.body.classList.toggle('expanded', on);
+    if (on) setTimeout(() => part.focus(), 120);
+  };
 
   const submit = () => {
     const value = part.value.trim();
@@ -797,11 +798,7 @@ const PANEL_HTML: &str = r##"<!doctype html>
   document.getElementById('go').onclick = submit;
   part.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submit();
-    if (e.key === 'Escape') {
-      expanded = false;
-      document.body.classList.remove('expanded');
-      post('collapse');
-    }
+    if (e.key === 'Escape') post('collapse');
   });
 
   window.seexResult = (ok) => {

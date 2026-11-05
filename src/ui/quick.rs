@@ -554,11 +554,12 @@ fn show_tray_menu(_host: *mut core::ffi::c_void) {}
 
 // ------------------------------------------------------------------ helpers
 
-/// Rounds the panel's corners and turns off the system drop shadow.
+/// Rounds the panel's corners.
 ///
-/// The shadow DWM draws for a top-level window is sized for a normal window and
-/// reads far too heavy around a 48px card, so the panel relies on its own 1px
-/// border instead.
+/// Win11 draws a wide soft shadow around every top-level popup and none of the
+/// usual switches (NCRENDERING_POLICY, TOOLWINDOW, layered alpha) remove it, so
+/// the card keeps its own very light CSS shadow and a 1px border instead of
+/// adding a second heavy one.
 #[cfg(windows)]
 fn round_corners(host: *mut core::ffi::c_void) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -723,23 +724,28 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const PANEL_HTML: &str = r##"<!doctype html>
 <html><head><meta charset="utf-8">
 <style>
-  /* One layout, no show/hide toggling: the bar always fills the window, so the
-     window width alone decides how much of it is visible. Collapsed it is 48px
-     and shows just the mark; expanded it is 320px and the input and button fit. */
+  /* The bar fills the window; its width alone decides how much is visible.
+     Collapsed it shows just the centred mark, expanded it adds the input and
+     download button. A few transparent pixels are left around it so its own
+     light shadow has room to draw. */
   html,body{margin:0;height:100%;overflow:hidden;background:transparent;
     font-family:"Segoe UI","Microsoft YaHei",sans-serif;}
-  .bar{display:flex;align-items:center;gap:6px;width:100%;height:100%;
-    box-sizing:border-box;padding:4px;overflow:hidden;background:#fff;
-    border:1px solid #EDEDED;border-radius:12px;}
+  .bar{display:flex;align-items:center;gap:6px;
+    width:calc(100% - 6px);height:calc(100% - 6px);margin:3px;
+    box-sizing:border-box;padding:0;overflow:hidden;background:#fff;
+    border:1px solid #EDEDED;border-radius:12px;
+    box-shadow:0 1px 3px rgba(0,0,0,.10);}
+  body:not(.expanded) .bar{justify-content:center;}
   /* Collapsed, the input and button are removed from the layout entirely.
      Left in, the input is squeezed to the window's right edge and its focused
      1px border shows as a blue sliver beside the mark. */
   body:not(.expanded) input, body:not(.expanded) button{display:none;}
-  .logo{position:relative;flex:none;width:36px;height:36px;display:grid;
-    place-items:center;border-radius:8px;cursor:grab;user-select:none;}
+  .logo{position:relative;flex:none;width:40px;height:40px;display:grid;
+    place-items:center;border-radius:10px;cursor:grab;user-select:none;}
   .logo:active{cursor:grabbing;}
-  .logo:hover{background:#F5F5F5;}
-  .logo svg{width:20px;height:20px;pointer-events:none;}
+  .logo:hover svg{opacity:.72;}
+  .logo svg{width:26px;height:26px;pointer-events:none;}
+  body:not(.expanded) .logo svg{width:28px;height:28px;}
   .dot{position:absolute;top:2px;right:2px;width:7px;height:7px;border-radius:50%;
     background:#52C41A;opacity:0;transition:opacity .15s;}
   input{flex:1;min-width:0;height:32px;box-sizing:border-box;border:1px solid #D9D9D9;

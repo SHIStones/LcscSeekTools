@@ -30,10 +30,10 @@ mod platform {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE,
-        GetClientRect, GetForegroundWindow, GetParent, GetWindowLongW, MSG, PM_REMOVE,
-        PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
-        SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_POPUP,
+        GetClientRect, GetForegroundWindow, GetParent, GetWindowLongW, IsWindowVisible, MSG,
+        PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+        SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP,
     };
     use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 
@@ -566,6 +566,13 @@ mod platform {
 
     pub fn show(window: &mut Window, id: &str, bounds: Bounds<Pixels>) -> Result<(), String> {
         let hwnd = app_hwnd(window)?;
+        // The Preview page calls this on every render. Once the main window is
+        // hidden behind the tray, GPUI can still render, and without this guard
+        // the native browser window is shown again and left floating on the
+        // desktop on its own — a large white rectangle with a heavy DWM shadow.
+        if unsafe { IsWindowVisible(hwnd as *mut core::ffi::c_void) } == 0 {
+            return Ok(());
+        }
         let scale = window.scale_factor();
         let bounds = pixel_bounds(bounds, scale);
         ensure_thread(hwnd, id.to_string(), bounds, true);

@@ -328,6 +328,26 @@ pub fn apply_always_on_top(pinned: bool) {
 #[cfg(not(windows))]
 pub fn apply_always_on_top(_pinned: bool) {}
 
+/// Whether the window is currently minimised, or `None` if the handle is not a
+/// Win32 one.
+#[cfg(windows)]
+fn window_is_minimized(window: &Window) -> Option<bool> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    let iconic =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(handle.hwnd.get() as _) };
+    Some(iconic != 0)
+}
+
+#[cfg(not(windows))]
+fn window_is_minimized(_window: &Window) -> Option<bool> {
+    None
+}
+
 /// Rounds the window's corners the way Windows 11 and macOS do, by asking the
 /// compositor for the rounded preference. On older Windows the request is
 /// ignored, which leaves the square frame rather than failing.
@@ -468,7 +488,19 @@ pub fn mono_font(installed: &[String]) -> &'static str {
 
 impl SeexUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let _ = window;
+        // The close button minimises instead of quitting. Quitting happens from
+        // the taskbar's own "close window", which arrives here with the window
+        // already iconic — that is the one case where the close is let through.
+        window.on_window_should_close(cx, |window, _cx| {
+            if let Some(minimized) = window_is_minimized(window) {
+                if !minimized {
+                    window.minimize_window();
+                    return false;
+                }
+            }
+            true
+        });
+
         let config = AppConfig::load();
 
         let mut initial = MonitorState::new();

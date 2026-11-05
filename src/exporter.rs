@@ -36,6 +36,37 @@ pub struct ExportRequest {
     pub libpkg_existing: String,
 }
 
+impl ExportRequest {
+    /// The request the current settings describe for `ids`.
+    ///
+    /// Both the export page and the desktop quick panel build their requests
+    /// here, so a one-off export from the panel uses exactly the options the
+    /// page shows.
+    pub fn from_state(state: &crate::monitor::MonitorState, ids: Vec<String>) -> Self {
+        Self {
+            ids,
+            target: state.export_target.clone(),
+            output_path: state.export_output_path.clone(),
+            mode: if state.export_target == "kicad" {
+                state.export_kicad_mode.clone()
+            } else {
+                state.export_mode.clone()
+            },
+            merge: state.export_merge,
+            append: state.export_append,
+            library_name: state.export_library_name.clone(),
+            parallel: state.export_parallel,
+            continue_on_error: state.export_continue_on_error,
+            lcsc_english: state.export_lcsc_english,
+            force: state.export_force,
+            libpkg_enabled: state.export_libpkg,
+            libpkg_dir: state.export_libpkg_dir.clone(),
+            libpkg_name: state.export_libpkg_name.clone(),
+            libpkg_existing: state.export_libpkg_existing.clone(),
+        }
+    }
+}
+
 /// The symbol colours every export uses: a black outline with the pale yellow
 /// body Altium's own symbols have. They are fixed rather than configurable.
 const SCHEMATIC_STROKE_COLOR: [u8; 3] = [0, 0, 0];

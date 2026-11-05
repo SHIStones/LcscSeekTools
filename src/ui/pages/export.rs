@@ -941,27 +941,7 @@ impl SeexUi {
             let Ok(state) = self.state.lock() else {
                 return;
             };
-            crate::exporter::ExportRequest {
-                ids: state.get_unique_ids(),
-                target: state.export_target.clone(),
-                output_path: state.export_output_path.clone(),
-                mode: if state.export_target == "kicad" {
-                    state.export_kicad_mode.clone()
-                } else {
-                    state.export_mode.clone()
-                },
-                merge: state.export_merge,
-                append: state.export_append,
-                library_name: state.export_library_name.clone(),
-                parallel: state.export_parallel,
-                continue_on_error: state.export_continue_on_error,
-                lcsc_english: state.export_lcsc_english,
-                force: state.export_force,
-                libpkg_enabled: state.export_libpkg,
-                libpkg_dir: state.export_libpkg_dir.clone(),
-                libpkg_name: state.export_libpkg_name.clone(),
-                libpkg_existing: state.export_libpkg_existing.clone(),
-            }
+            crate::exporter::ExportRequest::from_state(&state, state.get_unique_ids())
         };
         crate::exporter::spawn_export(std::sync::Arc::clone(&self.state), request);
     }

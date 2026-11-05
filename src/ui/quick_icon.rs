@@ -63,23 +63,24 @@ pub fn paint(size: i32, scale: f32, feedback: Option<bool>) -> Vec<u8> {
             let py = y as f32 + 0.5;
             let mut c = [0u8; 4];
 
-            // Shadow: a tight Gaussian falloff just outside the card, nudged
-            // down 2px the way Snow Shot's QGraphicsDropShadowEffect is.
-            let ds = rounded_rect(px, py - 2.0 * s, centre, centre, half, radius);
-            if ds > 0.0 {
-                let a = 0.20 * (-(ds * ds) / (2.0 * sigma * sigma)).exp();
-                if a > 0.004 {
-                    // Black, so premultiplied RGB stays zero.
-                    c[3] = (a * 255.0).round() as u8;
-                }
+            // Shadow: a smooth, monotonic falloff around the card shape with
+            // no downward offset. A hard `ds > 0` test used to make alpha jump
+            // from 0 to its peak at the shadow edge, and an offset piled a dark
+            // band just below the card — both read as a second bottom border.
+            let ds = rounded_rect(px, py, centre, centre, half, radius);
+            let a = 0.11 * 0.5 * (1.0 - (1.1 * ds / sigma).tanh());
+            if a > 0.004 {
+                // Black, so premultiplied RGB stays zero.
+                c[3] = (a * 255.0).round() as u8;
             }
 
-            // White card with a 1px border.
+            // White card. The border is only a whisper — Snow Shot's card has
+            // no visible stroke, and a stronger one reads as a second edge.
             let dc = rounded_rect(px, py, centre, centre, half, radius);
             let card = coverage(dc);
             if card > 0.0 {
                 let edge = if dc > -1.2 * s {
-                    [229, 229, 229]
+                    [250, 250, 250]
                 } else {
                     [255, 255, 255]
                 };
@@ -87,22 +88,22 @@ pub fn paint(size: i32, scale: f32, feedback: Option<bool>) -> Vec<u8> {
             }
 
             // SeEx mark: dark blue ring with an orange downward arrow.
-            let ring_r = 10.5 * s;
+            let ring_r = 13.0 * s;
             let ring = ((px - centre).powi(2) + (py - centre).powi(2)).sqrt();
-            let ring_cov = coverage((ring - ring_r).abs() - 1.1 * s);
+            let ring_cov = coverage((ring - ring_r).abs() - 1.3 * s);
             if ring_cov > 0.0 {
                 over(&mut c, [82, 59, 22], ring_cov); // #163B52
             }
-            let stroke = 1.6 * s;
-            let tip = 6.5 * s;
+            let stroke = 1.9 * s;
+            let tip = 8.0 * s;
             let mut arrow = f32::MAX;
             arrow = arrow.min(segment(px, py, centre, centre - tip, centre, centre + tip) - stroke);
             arrow = arrow.min(
                 segment(
                     px,
                     py,
-                    centre - 5.0 * s,
-                    centre + 1.0 * s,
+                    centre - 6.2 * s,
+                    centre + 1.5 * s,
                     centre,
                     centre + tip,
                 ) - stroke,
@@ -111,8 +112,8 @@ pub fn paint(size: i32, scale: f32, feedback: Option<bool>) -> Vec<u8> {
                 segment(
                     px,
                     py,
-                    centre + 5.0 * s,
-                    centre + 1.0 * s,
+                    centre + 6.2 * s,
+                    centre + 1.5 * s,
                     centre,
                     centre + tip,
                 ) - stroke,
@@ -249,6 +250,24 @@ mod tests {
         }
         assert!(blue > 100, "dark blue ring: {blue}");
         assert!(orange > 80, "orange arrow: {orange}");
+    }
+
+    #[test]
+    fn shadow_has_no_second_edge() {
+        let size = 108;
+        let buf = paint(size, 1.5, None);
+        // Below the card's bottom edge the alpha must fall away smoothly. A
+        // jump back up means a hard shadow boundary, which reads as a second
+        // bottom border on the card.
+        let mut previous = u8::MAX;
+        for y in 88..size {
+            let a = pixel(&buf, size, 54, y)[3];
+            assert!(
+                a <= previous.saturating_add(1),
+                "shadow alpha jumps at y={y}: {previous} -> {a}"
+            );
+            previous = a;
+        }
     }
 
     #[test]

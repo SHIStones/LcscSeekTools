@@ -409,13 +409,9 @@ fn build_webview(host: *mut core::ffi::c_void, commands: Sender<Command>) -> Opt
         .ok()
 }
 
-#[cfg(not(windows))]
-fn build_webview(
-    _host: *mut core::ffi::c_void,
-    _commands: Sender<Command>,
-) -> Option<wry::WebView> {
-    None
-}
+// No non-Windows stub here: `run` is a no-op off Windows, so this function has
+// no callers there. Keeping a stub would drag the Windows-only `wry` crate into
+// the Linux/macOS build, which does not depend on it (see Cargo.toml).
 
 /// Exports one id with whatever the settings page currently says, and records it
 /// in the history so the run is visible once the window comes back.
@@ -532,6 +528,7 @@ fn redraw_icon(host: *mut core::ffi::c_void) {
     crate::ui::quick_icon::apply(host, size, scale, feedback);
 }
 
+#[cfg(windows)]
 fn wry_rect(width: i32, height: i32) -> wry::Rect {
     wry::Rect {
         position: wry::dpi::Position::Physical(wry::dpi::PhysicalPosition::new(0, 0)),

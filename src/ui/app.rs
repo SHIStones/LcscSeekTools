@@ -17,7 +17,7 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::{Icon, IconName, Root, Theme as KitTheme, ThemeMode};
 use gpui_kit::*;
 
-use crate::config::{AppConfig, ExportConfig};
+use crate::config::{AppConfig, ExportConfig, QuickConfig};
 use crate::monitor::MonitorState;
 use crate::ui::locale::{self, Lang};
 use crate::ui::{components, fonts, theme};
@@ -123,6 +123,8 @@ pub struct SeexUi {
     /// Whether the window is kept above other applications.
     pub pinned: bool,
     pub theme_pref: ThemePref,
+    /// Settings for the desktop quick widget, mirrored into its own thread.
+    pub quick: QuickConfig,
     pub show_matched: bool,
     pub show_history: bool,
     pub clear_confirm: bool,
@@ -521,10 +523,11 @@ pub fn mono_font(installed: &[String]) -> &'static str {
 
 impl SeexUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Closing hides the window and leaves the tray icon behind; only the
-        // tray's 退出 lets the close through.
+        // Closing hides the window behind the tray, or quits outright — the
+        // choice lives in the quick-widget settings and is mirrored into that
+        // thread, which this 'static closure can read.
         window.on_window_should_close(cx, |window, _cx| {
-            if crate::ui::quick::quit_requested() {
+            if crate::ui::quick::quit_requested() || !crate::ui::quick::close_to_tray() {
                 return true;
             }
             hide_window(window);
@@ -539,6 +542,7 @@ impl SeexUi {
         let state = Arc::new(Mutex::new(initial));
         let (file_dialog_tx, file_dialog_rx) = mpsc::channel();
         crate::ui::quick::init(Arc::clone(&state), window_hwnd(window).unwrap_or(0));
+        crate::ui::quick::apply_config(config.quick.clone());
 
         // Debug builds can seed the queue so a page can be inspected without
         // typing into the import box first.
@@ -587,6 +591,7 @@ impl SeexUi {
             nav_collapsed: false,
             pinned: false,
             theme_pref: ThemePref::from_config(&config.theme),
+            quick: config.quick.clone(),
             show_matched: true,
             show_history: true,
             clear_confirm: false,
@@ -799,6 +804,14 @@ impl SeexUi {
         cx.notify();
     }
 
+    /// Applies a quick-widget setting at once and queues a config save.
+    pub fn set_quick_config(&mut self, quick: QuickConfig, cx: &mut Context<Self>) {
+        self.quick = quick.clone();
+        crate::ui::quick::apply_config(quick);
+        self.mark_config_dirty();
+        cx.notify();
+    }
+
     pub fn toggle_nav(&mut self, cx: &mut Context<Self>) {
         self.nav_collapsed = !self.nav_collapsed;
         cx.notify();
@@ -938,6 +951,7 @@ impl SeexUi {
                 self.font_latin_choice.clone(),
                 self.font_han_choice.clone(),
                 self.theme_pref,
+                self.quick.clone(),
             )
             .save();
         }
@@ -1323,6 +1337,7 @@ pub fn snapshot_config(
     latin_font: Option<String>,
     han_font: Option<String>,
     theme_pref: ThemePref,
+    quick: QuickConfig,
 ) -> AppConfig {
     AppConfig {
         export: ExportConfig {
@@ -1345,6 +1360,7 @@ pub fn snapshot_config(
         latin_font,
         han_font,
         theme: theme_pref.as_str().to_string(),
+        quick,
     }
 }
 

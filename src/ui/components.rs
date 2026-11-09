@@ -527,6 +527,39 @@ pub fn page_header(
         )
 }
 
+/// A compact on/off switch for a setting row.
+pub fn toggle(
+    id: impl Into<ElementId>,
+    checked: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let track = if checked {
+        theme::primary()
+    } else {
+        theme::border()
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .w(px(36.0))
+        .h(px(20.0))
+        .px(px(2.0))
+        .rounded(px(10.0))
+        .bg(track)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .child(
+            div()
+                .size(px(16.0))
+                .ml(if checked { px(16.0) } else { px(0.0) })
+                .rounded(px(8.0))
+                .bg(theme::white()),
+        )
+        .on_click(on_click)
+}
+
 /// A setting row: label and description on the left, control on the right.
 pub fn setting_row(
     name: impl Into<SharedString>,

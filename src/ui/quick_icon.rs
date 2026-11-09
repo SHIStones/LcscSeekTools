@@ -46,15 +46,23 @@ fn coverage(distance: f32) -> f32 {
 }
 
 /// Renders the card, its icon and the soft shadow. `size` is in device pixels;
-/// `scale` is device pixels per CSS pixel. The returned buffer is premultiplied
+/// `scale` is device pixels per CSS pixel; `card_css` is the configured card
+/// edge (36/48/60) and `opacity` is 0..1. The returned buffer is premultiplied
 /// BGRA, top-down, ready for `UpdateLayeredWindow`.
-pub fn paint(size: i32, scale: f32, feedback: Option<bool>) -> Vec<u8> {
-    let s = scale;
-    let pad = 12.0 * s;
+pub fn paint(
+    size: i32,
+    scale: f32,
+    card_css: f32,
+    opacity: f32,
+    feedback: Option<bool>,
+) -> Vec<u8> {
+    let pad = 12.0 * scale;
+    // The mark scales with the card; the shadow margin stays a fixed 12 CSS px.
+    let s = scale * (card_css / 48.0);
     let radius = 12.0 * s;
     let centre = size as f32 / 2.0;
     let half = (size as f32 - 2.0 * pad) / 2.0;
-    let sigma = 3.2 * s;
+    let sigma = 3.2 * scale;
     let mut out = vec![0u8; (size * size * 4) as usize];
 
     for y in 0..size {
@@ -138,11 +146,30 @@ pub fn paint(size: i32, scale: f32, feedback: Option<bool>) -> Vec<u8> {
             out[offset..offset + 4].copy_from_slice(&c);
         }
     }
+
+    // Premultiplied BGRA scales cleanly by multiplying every channel, alpha
+    // included. This is what makes the whole widget translucent without a
+    // second layered-window attribute (which would break WebView2 input).
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity < 1.0 {
+        for pixel in out.chunks_exact_mut(4) {
+            for channel in pixel.iter_mut() {
+                *channel = (*channel as f32 * opacity).round() as u8;
+            }
+        }
+    }
     out
 }
 
 #[cfg(windows)]
-pub fn apply(hwnd: *mut core::ffi::c_void, size: i32, scale: f32, feedback: Option<bool>) {
+pub fn apply(
+    hwnd: *mut core::ffi::c_void,
+    size: i32,
+    scale: f32,
+    card_css: f32,
+    opacity: f32,
+    feedback: Option<bool>,
+) {
     use windows_sys::Win32::Foundation::{POINT, SIZE};
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
@@ -151,7 +178,7 @@ pub fn apply(hwnd: *mut core::ffi::c_void, size: i32, scale: f32, feedback: Opti
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 
-    let pixels = paint(size, scale, feedback);
+    let pixels = paint(size, scale, card_css, opacity, feedback);
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         let mem = CreateCompatibleDC(screen);
@@ -211,7 +238,15 @@ pub fn apply(hwnd: *mut core::ffi::c_void, size: i32, scale: f32, feedback: Opti
 }
 
 #[cfg(not(windows))]
-pub fn apply(_hwnd: *mut core::ffi::c_void, _size: i32, _scale: f32, _feedback: Option<bool>) {}
+pub fn apply(
+    _hwnd: *mut core::ffi::c_void,
+    _size: i32,
+    _scale: f32,
+    _card_css: f32,
+    _opacity: f32,
+    _feedback: Option<bool>,
+) {
+}
 
 #[cfg(test)]
 mod tests {
@@ -225,7 +260,7 @@ mod tests {
     #[test]
     fn card_is_opaque_and_margin_is_transparent() {
         let size = 108;
-        let buf = paint(size, 1.5, None);
+        let buf = paint(size, 1.5, 48.0, 1.0, None);
         assert_eq!(pixel(&buf, size, 54, 54)[3], 255, "card centre is opaque");
         assert_eq!(pixel(&buf, size, 0, 0)[3], 0, "outer corner is transparent");
         assert_eq!(pixel(&buf, size, size - 1, size - 1)[3], 0);
@@ -234,7 +269,7 @@ mod tests {
     #[test]
     fn icon_uses_the_brand_colours() {
         let size = 108;
-        let buf = paint(size, 1.5, None);
+        let buf = paint(size, 1.5, 48.0, 1.0, None);
         let mut blue = 0;
         let mut orange = 0;
         for y in 20..88 {
@@ -255,7 +290,7 @@ mod tests {
     #[test]
     fn shadow_has_no_second_edge() {
         let size = 108;
-        let buf = paint(size, 1.5, None);
+        let buf = paint(size, 1.5, 48.0, 1.0, None);
         // Below the card's bottom edge the alpha must fall away smoothly. A
         // jump back up means a hard shadow boundary, which reads as a second
         // bottom border on the card.
@@ -271,11 +306,37 @@ mod tests {
     }
 
     #[test]
+    fn size_and_opacity_change_the_bitmap() {
+        let size = 108;
+        let medium = paint(size, 1.5, 48.0, 1.0, None);
+        assert_ne!(medium, paint(size, 1.5, 36.0, 1.0, None));
+        assert_ne!(medium, paint(size, 1.5, 60.0, 1.0, None));
+
+        let faded = paint(size, 1.5, 48.0, 0.7, None);
+        let full = pixel(&medium, size, 54, 54);
+        let centre = pixel(&faded, size, 54, 54);
+        assert_eq!(full[3], 255);
+        assert!((centre[3] as i32 - 179).abs() <= 2, "alpha: {}", centre[3]);
+        // Every premultiplied channel scales by the same factor.
+        for (channel, value) in centre.iter().enumerate() {
+            let expected = (full[channel] as f32 * 0.7).round() as i32;
+            assert!(
+                (*value as i32 - expected).abs() <= 1,
+                "channel {channel}: {} != {expected}",
+                *value
+            );
+        }
+    }
+
+    #[test]
     fn feedback_dot_changes_the_bitmap() {
         let size = 108;
-        let plain = paint(size, 1.5, None);
-        assert_ne!(plain, paint(size, 1.5, Some(true)));
-        assert_ne!(plain, paint(size, 1.5, Some(false)));
-        assert_ne!(paint(size, 1.5, Some(true)), paint(size, 1.5, Some(false)));
+        let plain = paint(size, 1.5, 48.0, 1.0, None);
+        assert_ne!(plain, paint(size, 1.5, 48.0, 1.0, Some(true)));
+        assert_ne!(plain, paint(size, 1.5, 48.0, 1.0, Some(false)));
+        assert_ne!(
+            paint(size, 1.5, 48.0, 1.0, Some(true)),
+            paint(size, 1.5, 48.0, 1.0, Some(false))
+        );
     }
 }

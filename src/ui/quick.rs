@@ -25,15 +25,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::config::{CloseAction, QuickConfig};
 use crate::exporter::ExportRequest;
 use crate::monitor::MonitorState;
 
 pub const PANEL_W: i32 = 48;
 pub const PANEL_H: i32 = 48;
 pub const EXPANDED_W: i32 = 320;
-/// The collapsed layered window, plus the transparent margin reserved for the
-/// shadow painted into its bitmap. Matches Snow Shot's shadowMargins idea.
-pub const ICON_W: i32 = 72;
+/// Transparent margin reserved around the card for its painted shadow.
 pub const PAD: i32 = 12;
 const MARGIN: i32 = 24;
 
@@ -62,7 +61,19 @@ enum Command {
     Collapse,
     /// Export this part number with the current settings.
     Export(String),
+    /// Settings changed: resize, repaint and re-evaluate visibility.
+    Config,
 }
+
+/// Mirrors of the settings, readable from the panel thread and the main
+/// window's close handler without locking anything.
+static CFG_ENABLED: AtomicBool = AtomicBool::new(true);
+static CFG_ICON_VISIBLE: AtomicBool = AtomicBool::new(true);
+static CFG_CLOSE_TRAY: AtomicBool = AtomicBool::new(true);
+/// Card edge in CSS pixels (36 / 48 / 60).
+static CFG_CARD_CSS: AtomicI32 = AtomicI32::new(48);
+/// Opacity in percent.
+static CFG_OPACITY: AtomicI32 = AtomicI32::new(100);
 
 static CHANNEL: OnceLock<Sender<Command>> = OnceLock::new();
 static STATE: OnceLock<Arc<Mutex<MonitorState>>> = OnceLock::new();
@@ -90,6 +101,28 @@ static DRAG_ORIGIN_Y: AtomicI32 = AtomicI32::new(0);
 /// Set by the window procedure when the caption drag ends without moving.
 static CLICK_PENDING: AtomicBool = AtomicBool::new(false);
 static EXPANDED: AtomicBool = AtomicBool::new(false);
+
+/// Edge of the layered collapsed window in CSS pixels for the current setting.
+fn icon_window_css() -> i32 {
+    CFG_CARD_CSS.load(Ordering::SeqCst) + PAD * 2
+}
+
+/// Pushes a settings change into the panel thread and makes it visible to the
+/// main window's close handler immediately.
+pub fn apply_config(config: QuickConfig) {
+    CFG_ENABLED.store(config.enabled, Ordering::SeqCst);
+    CFG_ICON_VISIBLE.store(config.icon_visible, Ordering::SeqCst);
+    CFG_CLOSE_TRAY.store(config.close_action == CloseAction::Tray, Ordering::SeqCst);
+    CFG_CARD_CSS.store(config.icon_size.card_css(), Ordering::SeqCst);
+    CFG_OPACITY.store(config.opacity as i32, Ordering::SeqCst);
+    send(Command::Config);
+}
+
+/// Whether the window's × should hide to the tray rather than quit. Disabling
+/// the widget also disables tray residency — there would be nothing to return to.
+pub fn close_to_tray() -> bool {
+    CFG_ENABLED.load(Ordering::SeqCst) && CFG_CLOSE_TRAY.load(Ordering::SeqCst)
+}
 
 /// The panel is laid out in CSS pixels inside the WebView, which the browser
 /// scales by the monitor DPI. The window therefore has to be sized in device
@@ -197,6 +230,9 @@ fn run(receiver: Receiver<Command>) {
     );
 
     // The expanded window: an ordinary popup holding the WebView2 input field.
+    // The opacity setting applies only to the collapsed icon: WebView2 renders
+    // through DirectComposition, so a parent window's LWA_ALPHA has no effect
+    // on it, and a semi-transparent input field would only hurt legibility.
     let host = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -220,7 +256,7 @@ fn run(receiver: Receiver<Command>) {
     // The collapsed window: per-pixel alpha, no child windows at all. The card
     // and its light shadow are painted into the bitmap, so DWM has no opaque
     // rectangle to draw its wide popup shadow around.
-    let icon_size = (ICON_W as f32 * metrics.scale).round() as i32;
+    let icon_size = (icon_window_css() as f32 * metrics.scale).round() as i32;
     let pad = (PAD as f32 * metrics.scale).round() as i32;
     let icon_x = PANEL_RIGHT.load(Ordering::SeqCst) + pad - icon_size;
     let icon_y = PANEL_TOP.load(Ordering::SeqCst) - pad;
@@ -244,12 +280,14 @@ fn run(receiver: Receiver<Command>) {
         return;
     }
     ICON_HOST.store(icon_host as isize, Ordering::SeqCst);
-    crate::ui::quick_icon::apply(icon_host, icon_size, metrics.scale, None);
+    redraw_icon(icon_host);
 
     let (ipc_tx, ipc_rx) = channel::<Command>();
     let webview = build_webview(host, ipc_tx);
     round_corners(host);
-    add_tray_icon(icon_host);
+    if CFG_ENABLED.load(Ordering::SeqCst) {
+        add_tray_icon(icon_host);
+    }
 
     // One place decides which host is on screen. Rust owns the expanded state:
     // the system owns the pointer during a drag, so the collapsed window has to
@@ -274,7 +312,7 @@ fn run(receiver: Receiver<Command>) {
             place_icon(icon_host);
             redraw_icon(icon_host);
         }
-        let visible = SHOWN.load(Ordering::SeqCst);
+        let visible = SHOWN.load(Ordering::SeqCst) && CFG_ENABLED.load(Ordering::SeqCst);
         unsafe {
             ShowWindow(
                 host,
@@ -286,7 +324,7 @@ fn run(receiver: Receiver<Command>) {
             );
             ShowWindow(
                 icon_host,
-                if !expanded && visible {
+                if !expanded && visible && CFG_ICON_VISIBLE.load(Ordering::SeqCst) {
                     SW_SHOWNOACTIVATE
                 } else {
                     SW_HIDE
@@ -331,13 +369,29 @@ fn run(receiver: Receiver<Command>) {
 
         while let Ok(command) = receiver.try_recv() {
             match command {
+                Command::Expand => apply_panel_state(true, webview.as_ref()),
+                Command::Collapse => apply_panel_state(false, webview.as_ref()),
+                Command::Config => {
+                    let enabled = CFG_ENABLED.load(Ordering::SeqCst);
+                    if enabled {
+                        add_tray_icon(icon_host);
+                    } else {
+                        remove_tray_icon(icon_host);
+                        EXPANDED.store(false, Ordering::SeqCst);
+                    }
+                    // A new size means a new window rect and a freshly painted
+                    // bitmap; opacity is baked into that same bitmap.
+                    place_icon(icon_host);
+                    redraw_icon(icon_host);
+                    apply_panel_state(EXPANDED.load(Ordering::SeqCst), webview.as_ref());
+                }
                 Command::Show => {
-                    if !SHOWN.swap(true, Ordering::SeqCst) {
+                    if !SHOWN.swap(true, Ordering::SeqCst) && CFG_ENABLED.load(Ordering::SeqCst) {
                         if EXPANDED.load(Ordering::SeqCst) {
                             unsafe {
                                 ShowWindow(host, SW_SHOWNOACTIVATE);
                             }
-                        } else {
+                        } else if CFG_ICON_VISIBLE.load(Ordering::SeqCst) {
                             place_icon(icon_host);
                             redraw_icon(icon_host);
                             unsafe {
@@ -507,7 +561,7 @@ fn finish_sys_drag(host: *mut core::ffi::c_void) {
 #[cfg(windows)]
 fn place_icon(host: *mut core::ffi::c_void) {
     let scale = scale_for(host);
-    let size = (ICON_W as f32 * scale).round() as i32;
+    let size = (icon_window_css() as f32 * scale).round() as i32;
     let pad = (PAD as f32 * scale).round() as i32;
     let x = PANEL_RIGHT.load(Ordering::SeqCst) + pad - size;
     let y = PANEL_TOP.load(Ordering::SeqCst) - pad;
@@ -519,13 +573,21 @@ fn place_icon(host: *mut core::ffi::c_void) {
 #[cfg(windows)]
 fn redraw_icon(host: *mut core::ffi::c_void) {
     let scale = scale_for(host);
-    let size = (ICON_W as f32 * scale).round() as i32;
+    let size = (icon_window_css() as f32 * scale).round() as i32;
     let feedback = match FEEDBACK.load(Ordering::SeqCst) {
         1 => Some(true),
         -1 => Some(false),
         _ => None,
     };
-    crate::ui::quick_icon::apply(host, size, scale, feedback);
+    let opacity = (CFG_OPACITY.load(Ordering::SeqCst) as f32 / 100.0).clamp(0.4, 1.0);
+    crate::ui::quick_icon::apply(
+        host,
+        size,
+        scale,
+        CFG_CARD_CSS.load(Ordering::SeqCst) as f32,
+        opacity,
+        feedback,
+    );
 }
 
 #[cfg(windows)]
@@ -789,7 +851,13 @@ unsafe extern "system" fn window_proc(
     if message == WM_TRAY {
         let event = (lparam as u32) & 0xFFFF;
         if event == WM_LBUTTONUP {
-            show_main_window();
+            if CFG_ICON_VISIBLE.load(Ordering::SeqCst) {
+                show_main_window();
+            } else {
+                // With the desktop icon hidden the tray is the only entry to
+                // the quick input, so open it directly.
+                send(Command::Expand);
+            }
         } else if event == WM_RBUTTONUP {
             show_tray_menu(hwnd);
         }

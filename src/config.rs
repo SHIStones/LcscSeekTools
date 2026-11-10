@@ -27,6 +27,10 @@ impl LineWidth {
     }
 }
 
+/// Altium schematic coordinates are 10-mil "symbol units": a 100 mil pin is
+/// stored as 10 units, 300 mil as 30 units.
+pub const MILS_PER_SYMBOL_UNIT: f64 = 10.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ResistorStyle {
@@ -60,8 +64,8 @@ pub struct SymbolConfig {
     pub origin_dot_color: [u8; 3],
     /// Pin colour, applied to every pin the symbol has.
     pub pin_color: [u8; 3],
-    /// Pin length in Altium "symbol units" (10 ≈ the EasyEDA default). 0 keeps
-    /// the source length each pin already carries.
+    /// Pin length in Altium symbol units (1 unit = 10 mil). The UI offers
+    /// 100/200/250/300 mil; 0 keeps the source length each pin already carries.
     pub pin_length: f64,
 }
 
@@ -328,5 +332,13 @@ mod tests {
         assert_eq!(LineWidth::Thin.index(), 0);
         assert_eq!(LineWidth::Medium.index(), 1);
         assert_eq!(LineWidth::Thick.index(), 2);
+    }
+
+    #[test]
+    fn pin_length_mil_options_map_to_symbol_units() {
+        assert_eq!(100.0 / MILS_PER_SYMBOL_UNIT, 10.0);
+        assert_eq!(200.0 / MILS_PER_SYMBOL_UNIT, 20.0);
+        assert_eq!(250.0 / MILS_PER_SYMBOL_UNIT, 25.0);
+        assert_eq!(300.0 / MILS_PER_SYMBOL_UNIT, 30.0);
     }
 }

@@ -2631,7 +2631,8 @@ mod tests {
         config.text_color = [0, 0, 255];
         config.line_width = LineWidth::Thick;
         config.pin_color = [0, 128, 0];
-        config.pin_length = 25.0;
+        // 250 mil, expressed in the 10-mil symbol units the writer stores.
+        config.pin_length = 250.0 / crate::config::MILS_PER_SYMBOL_UNIT;
         config.show_origin_dot = true;
 
         let component = style_component(&config);

@@ -6,7 +6,7 @@
 
 use gpui_kit::*;
 
-use crate::config::{LineWidth, ResistorStyle, SymbolConfig};
+use crate::config::{LineWidth, MILS_PER_SYMBOL_UNIT, ResistorStyle, SymbolConfig};
 use crate::ui::app::SeexUi;
 use crate::ui::{components, locale, theme};
 
@@ -402,12 +402,14 @@ impl SeexUi {
 
         // ---- pins --------------------------------------------------------
         let mut length_choice = div().flex().flex_row().items_center().gap(px(6.0));
-        for (value, id, label) in [
+        for (mil, id, label) in [
             (0.0f64, "sym-pin-auto", locale::t("Source", "跟随原始")),
-            (10.0, "sym-pin-10", "10"),
-            (20.0, "sym-pin-20", "20"),
-            (30.0, "sym-pin-30", "30"),
+            (100.0, "sym-pin-100", "100 mil"),
+            (200.0, "sym-pin-200", "200 mil"),
+            (250.0, "sym-pin-250", "250 mil"),
+            (300.0, "sym-pin-300", "300 mil"),
         ] {
+            let value = mil / MILS_PER_SYMBOL_UNIT;
             length_choice = length_choice.child(components::selectable(
                 id,
                 label,
@@ -436,8 +438,8 @@ impl SeexUi {
                 .child(components::setting_row(
                     locale::t("Pin length", "引脚长度"),
                     locale::t(
-                        "Symbol units; Source keeps the length from the component data.",
-                        "单位为符号单位；跟随原始则不改动元件数据中的长度。",
+                        "In mil; Source keeps the length from the component data (1 symbol unit = 10 mil).",
+                        "单位为 mil；跟随原始则不改动元件数据中的长度（1 符号单位 = 10 mil）。",
                     ),
                     length_choice,
                 )),

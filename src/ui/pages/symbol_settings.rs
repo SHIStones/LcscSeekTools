@@ -111,6 +111,7 @@ fn preview_canvas(cfg: &SymbolConfig) -> Div {
         LineWidth::Thick => 3.0,
     };
     let half = line / 2.0;
+    let is_zigzag = cfg.resistor_style == ResistorStyle::Zigzag;
     let reach = 40.0 + (cfg.pin_length as f32 * 1.5).clamp(0.0, 70.0);
     let left = 120.0 - reach;
     let right = 240.0 + reach;
@@ -173,40 +174,29 @@ fn preview_canvas(cfg: &SymbolConfig) -> Div {
                 .bg(pin),
         );
 
-    if cfg.resistor_style == ResistorStyle::Zigzag {
-        // A sampled zig-zag: dots are placed along a sine-like saw path.
-        for i in 0..=32 {
-            let x = 132.0 + i as f32 * 3.0;
-            let y = 75.0 - 16.0 * (i as f32 * std::f32::consts::FRAC_PI_4).sin();
-            canvas = canvas.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .size(px(line + 1.5))
-                    .rounded(px(2.0))
-                    .bg(stroke),
-            );
-        }
-        canvas = canvas
-            .child(
-                div()
-                    .absolute()
-                    .left(px(120.0))
-                    .top(px(75.0 - half))
-                    .w(px(14.0))
-                    .h(px(line))
-                    .bg(stroke),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(226.0))
-                    .top(px(75.0 - half))
-                    .w(px(14.0))
-                    .h(px(line))
-                    .bg(stroke),
-            );
+    if is_zigzag {
+        // gpui renders SVG as an alpha mask filled with currentColor, so a
+        // stroke-only SVG (no background rect) becomes one clean solid line.
+        // Plain divs cannot draw a diagonal, which is why the old sampled
+        // dots are replaced with a real continuous ANSI zig-zag in blue.
+        let zigzag = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="50" viewBox="0 0 120 50"><polyline points="0,25 12,25 20,8 28,42 36,8 44,42 52,8 60,42 68,8 76,42 84,8 92,42 100,8 108,25 120,25" fill="none" stroke="rgb(0,0,0)" stroke-width="{line}" stroke-linejoin="round" stroke-linecap="round"/></svg>"#
+        );
+        canvas = canvas.child(
+            div()
+                .absolute()
+                .left(px(120.0))
+                .top(px(50.0))
+                .w(px(120.0))
+                .h(px(50.0))
+                .child(
+                    svg()
+                        .data(zigzag.as_bytes())
+                        .w(px(120.0))
+                        .h(px(50.0))
+                        .text_color(theme::primary()),
+                ),
+        );
     } else {
         canvas = canvas.child(
             div()
@@ -226,7 +216,7 @@ fn preview_canvas(cfg: &SymbolConfig) -> Div {
             div()
                 .absolute()
                 .left(px(120.0))
-                .top(px(56.0))
+                .top(px(if is_zigzag { 28.0 } else { 56.0 }))
                 .w(px(120.0))
                 .flex()
                 .justify_center()

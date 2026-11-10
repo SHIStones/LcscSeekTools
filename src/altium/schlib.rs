@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::config::{ResistorStyle, SymbolConfig};
 use crate::error::Result;
 use crate::util::nested_string;
 
@@ -19,8 +20,69 @@ const WHITE_BGR: i32 = 0xFFFFFF;
 pub const NO_FILL_BGR: i32 = -1;
 const BODY_LINE_WIDTH_INDEX: i32 = 1;
 const GRAPHIC_LINE_WIDTH_INDEX: i32 = 1;
+/// Radius of the optional locating dot at the symbol origin, in symbol units.
+const ORIGIN_DOT_RADIUS_UNITS: f64 = 1.5;
 const PIN_LENGTH_UNITS: f64 = 20.0;
 const MIN_INDUCTOR_PIN_LENGTH_UNITS: f64 = 10.0;
+
+/// Everything the Symbol Settings page can change, already in the form the
+/// SchLib writer needs. It is applied as a post-pass over the parsed symbol so
+/// the EasyEDA source parser itself stays untouched.
+#[derive(Debug, Clone)]
+pub struct SymbolStyle {
+    pub stroke_bgr: i32,
+    pub text_bgr: i32,
+    /// `NO_FILL_BGR` leaves every body transparent.
+    pub fill_bgr: i32,
+    pub line_width_index: i32,
+    pub pin_bgr: i32,
+    /// 0 keeps the length each source pin already carries.
+    pub pin_length_units: f64,
+    /// `None` means no locating dot at the origin.
+    pub origin_dot_bgr: Option<i32>,
+    pub resistor_style: ResistorStyle,
+}
+
+impl Default for SymbolStyle {
+    fn default() -> Self {
+        Self {
+            stroke_bgr: common::SYMBOL_BGR,
+            text_bgr: common::SYMBOL_BGR,
+            fill_bgr: common::FILL_BGR,
+            line_width_index: BODY_LINE_WIDTH_INDEX,
+            pin_bgr: common::SYMBOL_BGR,
+            pin_length_units: 0.0,
+            origin_dot_bgr: None,
+            resistor_style: ResistorStyle::Rectangle,
+        }
+    }
+}
+
+/// Altium stores colours as `0x00BBGGRR`.
+fn rgb_to_bgr(rgb: [u8; 3]) -> i32 {
+    rgb[0] as i32 | ((rgb[1] as i32) << 8) | ((rgb[2] as i32) << 16)
+}
+
+impl SymbolStyle {
+    pub fn from_config(config: &SymbolConfig) -> Self {
+        Self {
+            stroke_bgr: rgb_to_bgr(config.stroke_color),
+            text_bgr: rgb_to_bgr(config.text_color),
+            fill_bgr: if config.fill_enabled {
+                rgb_to_bgr(config.fill_color)
+            } else {
+                NO_FILL_BGR
+            },
+            line_width_index: config.line_width.index(),
+            pin_bgr: rgb_to_bgr(config.pin_color),
+            pin_length_units: config.pin_length.clamp(0.0, 100.0),
+            origin_dot_bgr: config
+                .show_origin_dot
+                .then(|| rgb_to_bgr(config.origin_dot_color)),
+            resistor_style: config.resistor_style,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct SchlibMetadata {
@@ -87,6 +149,158 @@ pub fn build_component_from_payload_with_metadata_and_color(
     fill_color_bgr: i32,
 ) -> Result<Component> {
     build_component(payload, component_name, metadata, color_bgr, fill_color_bgr)
+}
+
+/// The Symbol Settings entry point: parse as usual, then rewrite every visual
+/// property the user configured in one pass.
+pub fn build_component_from_payload_with_metadata_and_style(
+    payload: &Value,
+    component_name: &str,
+    metadata: &SchlibMetadata,
+    style: &SymbolStyle,
+) -> Result<Component> {
+    let mut component = build_component(
+        payload,
+        component_name,
+        metadata,
+        style.stroke_bgr,
+        style.fill_bgr,
+    )?;
+    apply_symbol_style(&mut component, style);
+    Ok(component)
+}
+
+/// Rewrites the parsed symbol so it wears the configured colours, stroke
+/// weight, pin geometry and origin marker. Doing this after parsing means the
+/// source-format handling never has to know about the settings page.
+fn apply_symbol_style(component: &mut Component, style: &SymbolStyle) {
+    let no_fill = style.fill_bgr == NO_FILL_BGR;
+
+    for rect in &mut component.rectangles {
+        rect.color_bgr = style.stroke_bgr;
+        rect.line_width_index = style.line_width_index;
+        if no_fill {
+            rect.is_filled = false;
+            rect.is_transparent = true;
+            rect.fill_color_bgr = WHITE_BGR;
+        } else if rect.is_filled {
+            rect.fill_color_bgr = style.fill_bgr;
+        }
+    }
+    for line in &mut component.polylines {
+        line.color_bgr = style.stroke_bgr;
+        line.line_width_index = style.line_width_index;
+    }
+    for arc in &mut component.arcs {
+        arc.color_bgr = style.stroke_bgr;
+        arc.line_width_index = style.line_width_index;
+    }
+    for ellipse in &mut component.ellipses {
+        ellipse.color_bgr = style.stroke_bgr;
+        ellipse.line_width_index = style.line_width_index;
+        if no_fill {
+            ellipse.is_filled = false;
+            ellipse.is_transparent = true;
+            ellipse.fill_color_bgr = WHITE_BGR;
+        } else if ellipse.is_filled {
+            ellipse.fill_color_bgr = style.fill_bgr;
+        }
+    }
+    for label in &mut component.labels {
+        label.color_bgr = style.text_bgr;
+    }
+
+    let pin_length_raw = (style.pin_length_units > 0.0)
+        .then(|| common::raw_from_symbol_units(style.pin_length_units));
+    for pin in &mut component.pins {
+        pin.color_bgr = style.pin_bgr;
+        if let Some(raw) = pin_length_raw {
+            pin.length_raw = raw;
+        }
+    }
+
+    if style.resistor_style == ResistorStyle::Zigzag {
+        apply_zigzag_body(component, style);
+    }
+
+    if let Some(dot_color) = style.origin_dot_bgr {
+        let radius = common::raw_from_symbol_units(ORIGIN_DOT_RADIUS_UNITS);
+        component.ellipses.push(Ellipse {
+            center: common::CoordPoint { x_raw: 0, y_raw: 0 },
+            radius_x_raw: radius,
+            radius_y_raw: radius,
+            color_bgr: dot_color,
+            fill_color_bgr: dot_color,
+            is_filled: true,
+            is_transparent: false,
+            line_width_index: style.line_width_index,
+            owner_part_id: 1,
+        });
+    }
+}
+
+/// Replaces the plain rectangular body of a simple two-pin, horizontal symbol
+/// with the ANSI zig-zag. Anything more complex is left alone so this never
+/// damages IC bodies or hand-drawn graphics.
+fn apply_zigzag_body(component: &mut Component, style: &SymbolStyle) {
+    if component.rectangles.len() != 1
+        || component.pins.len() != 2
+        || !component.polylines.is_empty()
+        || !component.arcs.is_empty()
+    {
+        return;
+    }
+    let rect = &component.rectangles[0];
+    let (x1, x2) = if rect.corner1.x_raw <= rect.corner2.x_raw {
+        (rect.corner1.x_raw, rect.corner2.x_raw)
+    } else {
+        (rect.corner2.x_raw, rect.corner1.x_raw)
+    };
+    let (y1, y2) = if rect.corner1.y_raw <= rect.corner2.y_raw {
+        (rect.corner1.y_raw, rect.corner2.y_raw)
+    } else {
+        (rect.corner2.y_raw, rect.corner1.y_raw)
+    };
+    let width = x2 - x1;
+    let height = y2 - y1;
+    if width <= 0 || height <= 0 || width < height {
+        return;
+    }
+
+    let mid_y = (y1 + y2) / 2;
+    let amplitude = (height / 3).max(1);
+    let lead = (width / 8).max(1);
+    let zig_start = x1 + lead;
+    let zig_end = x2 - lead;
+    let peaks: i64 = 6;
+    let span = zig_end - zig_start;
+    if span <= 0 {
+        return;
+    }
+    let step = span / peaks;
+
+    let point = |x: i64, y: i64| common::CoordPoint { x_raw: x, y_raw: y };
+    let mut points = vec![point(x1, mid_y)];
+    for i in 0..=peaks {
+        let x = zig_start + step * i;
+        let y = if i == 0 || i == peaks {
+            mid_y
+        } else if i % 2 == 1 {
+            mid_y + amplitude
+        } else {
+            mid_y - amplitude
+        };
+        points.push(point(x, y));
+    }
+    points.push(point(x2, mid_y));
+
+    component.rectangles.clear();
+    component.polylines.push(Polyline {
+        points,
+        color_bgr: style.stroke_bgr,
+        line_width_index: style.line_width_index,
+        owner_part_id: 1,
+    });
 }
 
 fn build_component(
@@ -2070,9 +2284,11 @@ struct MapDefiner {
 mod tests {
     use super::common;
     use super::{
-        SchlibMetadata, SchlibParameter, build_component_from_payload,
+        SchlibMetadata, SchlibParameter, SymbolStyle, build_component_from_payload,
+        build_component_from_payload_with_metadata_and_style, rgb_to_bgr,
         write_schlib_from_payload_with_metadata, write_schlib_library,
     };
+    use crate::config::{LineWidth, ResistorStyle, SymbolConfig};
     use serde_json::json;
     use std::fs::File;
     use std::io::Read;
@@ -2398,6 +2614,89 @@ mod tests {
     }
 
     /// Writes `component` to a scratch SchLib and returns its record text.
+    fn style_component(config: &SymbolConfig) -> super::Component {
+        build_component_from_payload_with_metadata_and_style(
+            &sample_payload(),
+            "TEST/COMP",
+            &SchlibMetadata::default(),
+            &SymbolStyle::from_config(config),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn symbol_style_rewrites_colours_widths_and_pins() {
+        let mut config = SymbolConfig::default();
+        config.stroke_color = [255, 0, 0];
+        config.text_color = [0, 0, 255];
+        config.line_width = LineWidth::Thick;
+        config.pin_color = [0, 128, 0];
+        config.pin_length = 25.0;
+        config.show_origin_dot = true;
+
+        let component = style_component(&config);
+        let rect = component.rectangles.first().expect("body rectangle");
+        assert_eq!(rect.color_bgr, rgb_to_bgr([255, 0, 0]));
+        assert_eq!(rect.line_width_index, 2);
+        assert!(
+            component
+                .labels
+                .iter()
+                .all(|label| label.color_bgr == rgb_to_bgr([0, 0, 255]))
+        );
+        assert!(!component.pins.is_empty());
+        assert!(
+            component
+                .pins
+                .iter()
+                .all(|pin| pin.color_bgr == rgb_to_bgr([0, 128, 0]))
+        );
+        assert!(
+            component
+                .pins
+                .iter()
+                .all(|pin| pin.length_raw == common::raw_from_symbol_units(25.0))
+        );
+        // The locating dot is the only ellipse the sample gains.
+        assert_eq!(component.ellipses.len(), 1);
+        assert_eq!(
+            component.ellipses[0].color_bgr,
+            rgb_to_bgr(config.origin_dot_color)
+        );
+    }
+
+    #[test]
+    fn symbol_style_can_leave_body_transparent_and_hide_the_dot() {
+        let mut config = SymbolConfig::default();
+        config.fill_enabled = false;
+        config.show_origin_dot = false;
+        config.pin_length = 0.0;
+
+        let component = style_component(&config);
+        let rect = component.rectangles.first().expect("body rectangle");
+        assert!(!rect.is_filled);
+        assert!(rect.is_transparent);
+        assert!(component.ellipses.is_empty());
+        // Zero length keeps whatever the source pins carried.
+        assert!(component.pins.iter().any(|pin| pin.length_raw > 0));
+    }
+
+    #[test]
+    fn zigzag_style_replaces_the_simple_rectangular_body() {
+        let mut config = SymbolConfig::default();
+        config.resistor_style = ResistorStyle::Zigzag;
+
+        let rectangle = style_component(&SymbolConfig::default());
+        assert_eq!(rectangle.rectangles.len(), 1);
+        assert!(rectangle.polylines.is_empty());
+
+        let zigzag = style_component(&config);
+        assert!(zigzag.rectangles.is_empty());
+        assert_eq!(zigzag.polylines.len(), 1);
+        assert!(zigzag.polylines[0].points.len() >= 8);
+        assert_eq!(zigzag.polylines[0].line_width_index, 1);
+    }
+
     fn schlib_text(component: &super::Component, tag: &str) -> String {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

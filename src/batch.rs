@@ -16,9 +16,9 @@ use crate::altium::merge::{
     write_schlib_records,
 };
 use crate::altium::pcblib::{PcbLibrary, scratch_payload_path, write_pcblib};
-use crate::altium::schlib::NO_FILL_BGR;
+use crate::altium::schlib::SymbolStyle;
 use crate::altium::workflow::{
-    build_schlib_component_from_detail_with_color, export_pcblib, export_schlib_with_options,
+    build_schlib_component_from_detail_with_style, export_pcblib, export_schlib_with_style,
     load_placed_step_for_pcblib, resolved_footprint_name, step_model_candidates,
 };
 use crate::error::{AppError, Result};
@@ -41,25 +41,12 @@ pub struct BatchOptions {
     pub continue_on_error: bool,
     pub english_metadata: bool,
     pub force: bool,
-    pub schematic_stroke_color: [u8; 3],
-    /// `None` exports the symbol body with no fill at all.
-    pub schematic_fill_color: Option<[u8; 3]>,
+    pub schematic_style: SymbolStyle,
     pub progress: Option<ExportProgressCallback>,
     /// Set when the export goes into an Altium integrated library package
     /// rather than into loose files; the two library paths then come from the
     /// package and the output folder is the package's folder.
     pub libpkg: Option<crate::libpkg::LibPkgPaths>,
-}
-
-/// The Altium colour integer for a configured `#RRGGBB`.
-fn color_bgr(color: [u8; 3]) -> i32 {
-    color[0] as i32 | ((color[1] as i32) << 8) | ((color[2] as i32) << 16)
-}
-
-/// The same for an optional colour, where "no colour" is the sentinel the
-/// SchLib writer turns into a transparent area.
-fn fill_bgr(color: Option<[u8; 3]>) -> i32 {
-    color.map_or(NO_FILL_BGR, color_bgr)
 }
 
 #[derive(Debug, Clone)]
@@ -879,8 +866,7 @@ async fn export_merged_components_parallel(
         targets,
         named,
         merged_pcblib_file,
-        options.schematic_stroke_color,
-        options.schematic_fill_color,
+        options.schematic_style.clone(),
         parallel,
         options.append,
         summary,
@@ -1026,8 +1012,7 @@ async fn build_merged_components_parallel(
     targets: ExportTargets,
     named: Vec<NamedMergeComponent>,
     merged_pcblib_file: &str,
-    schematic_stroke_color: [u8; 3],
-    schematic_fill_color: Option<[u8; 3]>,
+    schematic_style: SymbolStyle,
     parallel: usize,
     as_records: bool,
     summary: &mut BatchSummary,
@@ -1042,6 +1027,7 @@ async fn build_merged_components_parallel(
         let client = client.clone();
         let semaphore = semaphore.clone();
         let merged_pcblib_file = merged_pcblib_file.clone();
+        let schematic_style = schematic_style.clone();
         join_set.spawn(async move {
             let _permit = semaphore
                 .acquire_owned()
@@ -1053,8 +1039,7 @@ async fn build_merged_components_parallel(
                 targets,
                 named,
                 merged_pcblib_file.as_str(),
-                schematic_stroke_color,
-                schematic_fill_color,
+                &schematic_style,
             )
             .await;
             // An append merge only needs the streams, and reducing the part here keeps
@@ -1103,8 +1088,7 @@ async fn build_named_merged_component(
     targets: ExportTargets,
     named: NamedMergeComponent,
     merged_pcblib_file: &str,
-    schematic_stroke_color: [u8; 3],
-    schematic_fill_color: Option<[u8; 3]>,
+    schematic_style: &SymbolStyle,
 ) -> Result<IndexedMergeArtifacts> {
     let schlib_record = if targets.schlib {
         let symbol_data = named
@@ -1112,15 +1096,14 @@ async fn build_named_merged_component(
             .as_ref()
             .ok_or(AppError::MissingSymbolOrFootprint)?
             .load()?;
-        let component = build_schlib_component_from_detail_with_color(
+        let component = build_schlib_component_from_detail_with_style(
             &named.item,
             &symbol_data,
             &named.component_name,
             Some(&named.footprint_name),
             Some(merged_pcblib_file),
             named.english_metadata.as_ref(),
-            color_bgr(schematic_stroke_color),
-            fill_bgr(schematic_fill_color),
+            schematic_style,
         )?;
         Some(schlib_record_from_component(&component)?)
     } else {
@@ -1365,14 +1348,13 @@ async fn export_component(
 
     if targets.schlib {
         let schlib_dir = options.output.join("schlib");
-        export_schlib_with_options(
+        export_schlib_with_style(
             client,
             &item,
             &schlib_dir,
             options.force,
             options.english_metadata,
-            color_bgr(options.schematic_stroke_color),
-            fill_bgr(options.schematic_fill_color),
+            &options.schematic_style,
         )
         .await?;
     }
@@ -1462,6 +1444,7 @@ mod tests {
         BatchOptions, BatchProgress, ExportTargets, format_elapsed, make_writable, parse_lcsc_ids,
         reject_existing_merged_outputs, resolve_library_name,
     };
+    use crate::altium::schlib::SymbolStyle;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1520,8 +1503,7 @@ mod tests {
             continue_on_error: false,
             english_metadata: false,
             force: false,
-            schematic_stroke_color: [0, 0, 0],
-            schematic_fill_color: Some([255, 255, 224]),
+            schematic_style: SymbolStyle::default(),
             progress: None,
             libpkg: None,
         };

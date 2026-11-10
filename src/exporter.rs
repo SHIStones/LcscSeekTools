@@ -1,6 +1,8 @@
+use crate::altium::schlib::SymbolStyle;
 use crate::altium::workflow::download_step;
 use crate::batch::{BatchOptions, BatchSummary, export_batch};
 use crate::cli::KicadVersion;
+use crate::config::SymbolConfig;
 use crate::kicad::{
     KicadBatchOptions, KicadBatchSummary, KicadExportOptions, KicadLibraryOptions,
     export_kicad_batch,
@@ -34,6 +36,8 @@ pub struct ExportRequest {
     pub libpkg_dir: String,
     pub libpkg_name: String,
     pub libpkg_existing: String,
+    /// Symbol Settings snapshot taken when the request was built.
+    pub symbol: SymbolConfig,
 }
 
 impl ExportRequest {
@@ -63,14 +67,10 @@ impl ExportRequest {
             libpkg_dir: state.export_libpkg_dir.clone(),
             libpkg_name: state.export_libpkg_name.clone(),
             libpkg_existing: state.export_libpkg_existing.clone(),
+            symbol: state.symbol.clone(),
         }
     }
 }
-
-/// The symbol colours every export uses: a black outline with the pale yellow
-/// body Altium's own symbols have. They are fixed rather than configurable.
-const SCHEMATIC_STROKE_COLOR: [u8; 3] = [0, 0, 0];
-const SCHEMATIC_FILL_COLOR: Option<[u8; 3]> = Some([255, 255, 224]);
 
 pub fn spawn_export(state: Arc<Mutex<MonitorState>>, req: ExportRequest) {
     if let Ok(mut s) = state.lock() {
@@ -330,8 +330,7 @@ fn build_batch_options(
         continue_on_error: req.continue_on_error,
         english_metadata: req.lcsc_english,
         force: req.force,
-        schematic_stroke_color: SCHEMATIC_STROKE_COLOR,
-        schematic_fill_color: SCHEMATIC_FILL_COLOR,
+        schematic_style: SymbolStyle::from_config(&req.symbol),
         progress,
         libpkg,
     }

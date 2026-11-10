@@ -17,7 +17,7 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::{Icon, IconName, Root, Theme as KitTheme, ThemeMode};
 use gpui_kit::*;
 
-use crate::config::{AppConfig, ExportConfig, QuickConfig};
+use crate::config::{AppConfig, ExportConfig, QuickConfig, SymbolConfig};
 use crate::monitor::MonitorState;
 use crate::ui::locale::{self, Lang};
 use crate::ui::{components, fonts, theme};
@@ -29,6 +29,8 @@ pub enum Page {
     Export,
     /// The browser's own preview dialog, embedded in a WebView.
     Preview,
+    /// Schematic symbol visual settings.
+    SymbolSettings,
     Settings,
 }
 
@@ -125,6 +127,8 @@ pub struct SeexUi {
     pub theme_pref: ThemePref,
     /// Settings for the desktop quick widget, mirrored into its own thread.
     pub quick: QuickConfig,
+    /// Schematic-symbol visual settings for Altium exports.
+    pub symbol: SymbolConfig,
     pub show_matched: bool,
     pub show_history: bool,
     pub clear_confirm: bool,
@@ -211,6 +215,7 @@ fn start_page() -> Page {
                 "preview" => Page::Preview,
                 "history" => Page::History,
                 "settings" => Page::Settings,
+                "symbols" => Page::SymbolSettings,
                 _ => Page::Monitor,
             };
         }
@@ -592,6 +597,7 @@ impl SeexUi {
             pinned: false,
             theme_pref: ThemePref::from_config(&config.theme),
             quick: config.quick.clone(),
+            symbol: config.symbol.clone(),
             show_matched: true,
             show_history: true,
             clear_confirm: false,
@@ -812,6 +818,17 @@ impl SeexUi {
         cx.notify();
     }
 
+    /// Applies a symbol-setting change and queues a config save. The state copy
+    /// is what export requests read, so it has to stay in sync immediately.
+    pub fn set_symbol_config(&mut self, symbol: SymbolConfig, cx: &mut Context<Self>) {
+        self.symbol = symbol.clone();
+        if let Ok(mut state) = self.state.lock() {
+            state.symbol = symbol;
+        }
+        self.mark_config_dirty();
+        cx.notify();
+    }
+
     pub fn toggle_nav(&mut self, cx: &mut Context<Self>) {
         self.nav_collapsed = !self.nav_collapsed;
         cx.notify();
@@ -952,6 +969,7 @@ impl SeexUi {
                 self.font_han_choice.clone(),
                 self.theme_pref,
                 self.quick.clone(),
+                self.symbol.clone(),
             )
             .save();
         }
@@ -1063,6 +1081,13 @@ impl SeexUi {
                 cx,
             ))
             .child(self.nav_button(
+                Page::SymbolSettings,
+                IconName::Cpu,
+                locale::t("Symbol settings", "符号设置"),
+                None,
+                cx,
+            ))
+            .child(self.nav_button(
                 Page::Export,
                 IconName::FolderOpen,
                 locale::t("Library export", "库导出"),
@@ -1164,6 +1189,7 @@ impl SeexUi {
             Page::History => self.history_page(cx),
             Page::Export => self.export_page(window, cx),
             Page::Preview => self.web_preview_page(window, cx),
+            Page::SymbolSettings => self.symbol_settings_page(cx),
             Page::Settings => self.settings_page(cx),
         };
 
@@ -1330,6 +1356,7 @@ pub fn apply_config_to_state(config: &AppConfig, state: &mut MonitorState) {
     }
     state.set_export_libpkg_name(config.export.libpkg_name.clone());
     state.set_export_libpkg_existing(config.export.libpkg_existing.clone());
+    state.symbol = config.symbol.clone();
 }
 
 pub fn snapshot_config(
@@ -1338,6 +1365,7 @@ pub fn snapshot_config(
     han_font: Option<String>,
     theme_pref: ThemePref,
     quick: QuickConfig,
+    symbol: SymbolConfig,
 ) -> AppConfig {
     AppConfig {
         export: ExportConfig {
@@ -1361,6 +1389,7 @@ pub fn snapshot_config(
         han_font,
         theme: theme_pref.as_str().to_string(),
         quick,
+        symbol,
     }
 }
 

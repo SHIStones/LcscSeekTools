@@ -5,6 +5,83 @@ use std::path::PathBuf;
 
 const CONFIG_FILENAME: &str = "export_config.json";
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineWidth {
+    /// Smallest stroke, for compact layouts.
+    Thin,
+    /// The default Altium body width.
+    Medium,
+    /// A heavier outline.
+    Thick,
+}
+
+impl LineWidth {
+    /// The Altium LINEWIDTH index the SchLib writer stores.
+    pub fn index(self) -> i32 {
+        match self {
+            LineWidth::Thin => 0,
+            LineWidth::Medium => 1,
+            LineWidth::Thick => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResistorStyle {
+    /// IEC / GB rectangular body.
+    Rectangle,
+    /// ANSI zig-zag body.
+    Zigzag,
+}
+
+/// Schematic-symbol visual settings that flow from the Settings page into every
+/// Altium SchLib export. Colours are stored as `[R, G, B]` so the JSON reads as
+/// `#RRGGBB`-adjacent integers.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SymbolConfig {
+    /// Body shape used for simple two-pin resistors.
+    pub resistor_style: ResistorStyle,
+    /// Outline (stroke) colour of the body rectangle and graphics.
+    pub stroke_color: [u8; 3],
+    /// Label/designator text colour.
+    pub text_color: [u8; 3],
+    /// Whether the body is filled. When `false` the symbol is transparent.
+    pub fill_enabled: bool,
+    /// Body fill colour, used only when `fill_enabled` is `true`.
+    pub fill_color: [u8; 3],
+    /// Line thickness of body and graphic elements.
+    pub line_width: LineWidth,
+    /// Whether a small locating dot is drawn at the component origin.
+    pub show_origin_dot: bool,
+    /// Colour of the locating dot.
+    pub origin_dot_color: [u8; 3],
+    /// Pin colour, applied to every pin the symbol has.
+    pub pin_color: [u8; 3],
+    /// Pin length in Altium "symbol units" (10 ≈ the EasyEDA default). 0 keeps
+    /// the source length each pin already carries.
+    pub pin_length: f64,
+}
+
+impl Default for SymbolConfig {
+    fn default() -> Self {
+        Self {
+            resistor_style: ResistorStyle::Rectangle,
+            stroke_color: [0, 0, 0],
+            text_color: [0, 0, 0],
+            fill_enabled: true,
+            fill_color: [255, 255, 224],
+            line_width: LineWidth::Medium,
+            show_origin_dot: false,
+            origin_dot_color: [200, 0, 0],
+            pin_color: [0, 0, 0],
+            pin_length: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -18,6 +95,8 @@ pub struct AppConfig {
     pub theme: String,
     /// The desktop quick widget and what the close button does.
     pub quick: QuickConfig,
+    /// Schematic-symbol visual settings for Altium exports.
+    pub symbol: SymbolConfig,
 }
 
 impl Default for AppConfig {
@@ -28,6 +107,7 @@ impl Default for AppConfig {
             han_font: None,
             theme: "auto".to_string(),
             quick: QuickConfig::default(),
+            symbol: SymbolConfig::default(),
         }
     }
 }
@@ -200,5 +280,53 @@ mod tests {
         assert_eq!(QuickSize::Small.card_css(), 36);
         assert_eq!(QuickSize::Medium.card_css(), 48);
         assert_eq!(QuickSize::Large.card_css(), 60);
+    }
+
+    #[test]
+    fn legacy_config_without_symbol_uses_defaults() {
+        let json = r#"{"theme":"light","export":{},"latin_font":null,"han_font":null}"#;
+        let config: AppConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.symbol.stroke_color, [0, 0, 0]);
+        assert_eq!(config.symbol.resistor_style, ResistorStyle::Rectangle);
+        assert!(config.symbol.fill_enabled);
+        assert_eq!(config.symbol.fill_color, [255, 255, 224]);
+        assert_eq!(config.symbol.line_width, LineWidth::Medium);
+        assert!(!config.symbol.show_origin_dot);
+        assert_eq!(config.symbol.pin_color, [0, 0, 0]);
+        assert_eq!(config.symbol.pin_length, 0.0);
+    }
+
+    #[test]
+    fn symbol_config_round_trips() {
+        let mut config = AppConfig::default();
+        config.symbol.resistor_style = ResistorStyle::Zigzag;
+        config.symbol.stroke_color = [255, 0, 0];
+        config.symbol.text_color = [0, 0, 255];
+        config.symbol.fill_enabled = false;
+        config.symbol.fill_color = [128, 128, 128];
+        config.symbol.line_width = LineWidth::Thick;
+        config.symbol.show_origin_dot = false;
+        config.symbol.origin_dot_color = [0, 200, 0];
+        config.symbol.pin_color = [100, 100, 100];
+        config.symbol.pin_length = 20.0;
+        let json = serde_json::to_string(&config).unwrap();
+        let back: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.symbol.resistor_style, ResistorStyle::Zigzag);
+        assert_eq!(back.symbol.stroke_color, [255, 0, 0]);
+        assert_eq!(back.symbol.text_color, [0, 0, 255]);
+        assert!(!back.symbol.fill_enabled);
+        assert_eq!(back.symbol.fill_color, [128, 128, 128]);
+        assert_eq!(back.symbol.line_width, LineWidth::Thick);
+        assert!(!back.symbol.show_origin_dot);
+        assert_eq!(back.symbol.origin_dot_color, [0, 200, 0]);
+        assert_eq!(back.symbol.pin_color, [100, 100, 100]);
+        assert_eq!(back.symbol.pin_length, 20.0);
+    }
+
+    #[test]
+    fn line_width_indices_are_ordered() {
+        assert_eq!(LineWidth::Thin.index(), 0);
+        assert_eq!(LineWidth::Medium.index(), 1);
+        assert_eq!(LineWidth::Thick.index(), 2);
     }
 }

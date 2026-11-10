@@ -10,8 +10,9 @@ use tokio::sync::Semaphore;
 use crate::altium::footprint::build_pcblib_from_payload_with_model;
 use crate::altium::pcblib::{ModelData, PcbLibrary, scratch_step_path, write_pcblib};
 use crate::altium::schlib::{
-    Component, SchlibMetadata, SchlibParameter,
-    build_component_from_payload_with_metadata_and_color, write_schlib,
+    Component, SchlibMetadata, SchlibParameter, SymbolStyle,
+    build_component_from_payload_with_metadata_and_color,
+    build_component_from_payload_with_metadata_and_style, write_schlib,
 };
 use crate::error::{AppError, Result};
 use crate::lceda::{LcedaClient, SearchItem};
@@ -302,6 +303,31 @@ pub(crate) fn build_schlib_component_from_detail_with_color(
     )
 }
 
+/// The Symbol Settings variant: carries the whole style instead of two colours.
+pub(crate) fn build_schlib_component_from_detail_with_style(
+    item: &SearchItem,
+    symbol_data: &Value,
+    component_name: &str,
+    footprint_model_name: Option<&str>,
+    footprint_library_file: Option<&str>,
+    english_metadata: Option<&LcscProduct>,
+    style: &SymbolStyle,
+) -> Result<Component> {
+    let metadata = build_schlib_metadata(
+        item,
+        symbol_data,
+        footprint_model_name,
+        footprint_library_file,
+        english_metadata,
+    );
+    build_component_from_payload_with_metadata_and_style(
+        symbol_data,
+        component_name,
+        &metadata,
+        style,
+    )
+}
+
 pub async fn build_pcblib_library_for_item(
     client: &LcedaClient,
     item: &SearchItem,
@@ -385,6 +411,8 @@ pub async fn export_schlib(
     export_schlib_with_options(client, item, out_dir, force, false, 0x68380B, 0xE0FFFF).await
 }
 
+/// Backwards-compatible two-colour entry point. Batch exports use
+/// [`export_schlib_with_style`] so the full Symbol Settings style applies.
 pub async fn export_schlib_with_options(
     client: &LcedaClient,
     item: &SearchItem,
@@ -393,6 +421,24 @@ pub async fn export_schlib_with_options(
     english_metadata: bool,
     stroke_color_bgr: i32,
     fill_color_bgr: i32,
+) -> Result<PathBuf> {
+    let style = SymbolStyle {
+        stroke_bgr: stroke_color_bgr,
+        text_bgr: stroke_color_bgr,
+        pin_bgr: stroke_color_bgr,
+        fill_bgr: fill_color_bgr,
+        ..SymbolStyle::default()
+    };
+    export_schlib_with_style(client, item, out_dir, force, english_metadata, &style).await
+}
+
+pub async fn export_schlib_with_style(
+    client: &LcedaClient,
+    item: &SearchItem,
+    out_dir: &Path,
+    force: bool,
+    english_metadata: bool,
+    style: &SymbolStyle,
 ) -> Result<PathBuf> {
     fs::create_dir_all(out_dir)?;
     let symbol_uuid = item
@@ -426,15 +472,14 @@ pub async fn export_schlib_with_options(
         None
     };
 
-    let component = build_schlib_component_from_detail_with_color(
+    let component = build_schlib_component_from_detail_with_style(
         item,
         &symbol_data,
         &component_name,
         footprint_model_name.as_deref(),
         footprint_library_file.as_deref(),
         english_metadata.as_ref(),
-        stroke_color_bgr,
-        fill_color_bgr,
+        style,
     )?;
     write_schlib(&component, &out_file)?;
     Ok(out_file)

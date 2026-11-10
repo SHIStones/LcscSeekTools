@@ -56,6 +56,8 @@ pub struct MonitorState {
     pub export_libpkg_dir: String,
     pub export_libpkg_name: String,
     pub export_libpkg_existing: String,
+    /// Symbol Settings, mirrored into every export request built from this state.
+    pub symbol: crate::config::SymbolConfig,
 }
 
 impl MonitorState {
@@ -85,6 +87,7 @@ impl MonitorState {
             ),
             export_libpkg_name: crate::libpkg::DEFAULT_PACKAGE_NAME.to_string(),
             export_libpkg_existing: String::new(),
+            symbol: crate::config::SymbolConfig::default(),
         }
     }
 

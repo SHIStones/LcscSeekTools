@@ -1,5 +1,7 @@
 name: build-release
 
+# Reusable pipeline called by deploy.yml: builds every platform and publishes
+# the release assets (bare executable, portable zip, Windows installer).
 on:
   workflow_call:
     inputs:

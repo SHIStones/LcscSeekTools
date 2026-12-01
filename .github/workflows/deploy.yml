@@ -1,5 +1,7 @@
 name: deploy
 
+# Builds and publishes a GitHub release whenever the package version in
+# Cargo.toml changes, or when started by hand from the Actions tab.
 on:
   push:
     branches:

@@ -17,6 +17,10 @@ jobs:
   build:
     name: build ${{ matrix.asset_suffix }}
     runs-on: ${{ matrix.os }}
+    # The aarch64 runners do not always have enough memory for the fat-LTO
+    # release profile, so a failure there must not block the other platforms
+    # (or the release itself) from shipping.
+    continue-on-error: ${{ contains(matrix.target, 'aarch64') }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
     strategy:
@@ -89,6 +93,10 @@ jobs:
         run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Build release binary
+        env:
+          # Thin LTO keeps peak memory low enough for the ARM runners while
+          # still optimising across crates.
+          CARGO_PROFILE_RELEASE_LTO: ${{ contains(matrix.target, 'aarch64') && 'thin' || 'fat' }}
         run: cargo build --release --locked --target ${{ matrix.target }} --bin seex
 
       - name: Package Windows binary
@@ -181,6 +189,9 @@ jobs:
   build-linux-distro:
     name: build ${{ matrix.asset_suffix }}
     runs-on: ubuntu-26.04
+    # Extra distro packages are a bonus: their failure must not block the
+    # main release assets.
+    continue-on-error: true
     env:
       RELEASE_TAG: ${{ inputs.tag }}
     strategy:

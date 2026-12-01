@@ -1,6 +1,6 @@
 [package]
 name = "seex"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "An EDA library exporter for Altium Designer and KiCad."
 license-file = "LICENSE"

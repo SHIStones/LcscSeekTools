@@ -82,6 +82,10 @@ jobs:
         run: choco install innosetup -y --no-progress
 
       - name: Test
+        # The CI workflow already runs the full suite on x86_64. The aarch64
+        # runners cannot reliably execute the test binaries, so only the
+        # x86_64 release jobs repeat the tests; every target is still built.
+        if: ${{ !contains(matrix.target, 'aarch64') }}
         run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Build release binary

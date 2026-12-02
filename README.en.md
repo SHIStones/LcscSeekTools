@@ -17,6 +17,8 @@
 > [!NOTE]
 > Although the source code is fully public, please follow the [LICENSE](LICENSE) when using this project.
 
+> This project is derived from [kurveno/seex](https://github.com/kurveno/seex). The history below comes from the original author.
+
 The project history, in chronological order:
 
 - The project began with `nlbn` (Nice Library Bring now, a pun on "拿来吧你"). It was open-sourced and received a number of stars, but was later uploaded to `Gitee` without permission. I stopped maintaining `nlbn` and realized that many people do not read the `README` or `License`, and have little respect for copyright or other people's work. Since the project originally only had an English README, which many people could not understand, `nlbn` is no longer maintained.
@@ -43,8 +45,24 @@ The project history, in chronological order:
 - [x] Export metadata in Chinese or English.
 - [x] Use multiple threads for downloads.
 - [x] Add new components to existing libraries exported by `LcscSeekTools`.
-- [x] Customize schematic stroke and fill colors.
 - [x] Export `3D` models independently.
+- [x] Symbol settings: control how Altium SchLib symbols are drawn — resistor body style (rectangle / zig-zag), outline weight, outline / text / fill colours, fill on or off, locating dot, plus pin colour and pin length (100 / 200 / 250 / 300 mil).
+- [x] Integrated library package: bundle `SchLib` and `PcbLib` into one Altium `.LibPkg`.
+- [x] Floating toolbar: after closing the main window, export a single part straight from the desktop widget, with adjustable icon size and opacity, and a close button that either exits or stays in the tray.
+- [x] Preview tab: opens LCSC's own "datasheet" preview inside an embedded WebView2, reusing the page's SVG/WebGL implementation (pins / pads / 3D) with the same hover, zoom and rotate behaviour as the browser. Requires the WebView2 runtime (usually present on Windows 10/11).
+- [x] The UI is Chinese-only, with a left/right split navigation and grouped settings pages.
+
+## Download
+
+Grab the latest Windows build from [Releases](https://github.com/SHIStones/LcscSeekTools/releases):
+
+| File | Notes |
+| --- | --- |
+| `lcscseektools-*-windows-x86_64.exe` | Portable single file, double-click to run |
+| `lcscseektools-*-windows-x86_64.zip` | Portable archive, unzip and run `lcscseektools.exe` |
+| `lcscseektools-*-windows-x86_64-setup.exe` | Installer with Start Menu and desktop shortcuts |
+
+> The WebView2 runtime is required (usually present on Windows 10 / 11).
 
 ## Supported EDA Versions
 
@@ -74,17 +92,19 @@ The project history, in chronological order:
 > 1. LcscSeekTools will not add its own native `3D` renderer. The Preview tab embeds LCSC's own web preview (SVG + WebGL), so the pin/pad/3D panes and their interactions are exactly the browser's implementation.
 > 2. The GUI framework will not be replaced in the short term unless a better framework becomes available.
 
-<table>
-  <summary>LcscSeekTools GUI Preview</summary>
+## GUI Preview
+> [!TIP]
+> The screenshots below are taken from the current `2.3.0` build.
 
+<table>
   <table>
     <tr>
-      <td><img src="imgs/1.png" width="600" /></td>
-      <td><img src="imgs/2.png" width="600" /></td>
+      <td align="center"><img src="imgs/ui_01.png" width="600" /><br /><sub>Search parts</sub></td>
+      <td align="center"><img src="imgs/ui_02.png" width="600" /><br /><sub>Library export</sub></td>
     </tr>
     <tr>
-      <td><img src="imgs/3.png" width="600" /></td>
-      <td><img src="imgs/4.png" width="600" /></td>
+      <td align="center"><img src="imgs/ui_03.png" width="600" /><br /><sub>Symbol settings</sub></td>
+      <td align="center"><img src="imgs/ui_04.png" width="600" /><br /><sub>Settings &amp; floating toolbar</sub></td>
     </tr>
   </table>
 </table>
@@ -136,6 +156,7 @@ The project history, in chronological order:
 
 ## References And Thanks
 
+- Special thanks to [kurveno/seex](https://github.com/kurveno/seex) and its author. This project is derived from it: LCSC part parsing and the Altium/KiCad library writers all originate from that work, which laid the foundation for every improvement since. Sincere thanks to the original author, and to everyone who has contributed code or ideas along the way.
 - Thanks to [`easyeda2kicad`](https://github.com/uPesy/easyeda2kicad.py) and [uPesy](https://github.com/uPesy) for the project's original inspiration. It is an excellent tool, and most EasyEDA import plugins related to `KiCad` are based on it.
 - Thanks to the community member 菊猫 for providing part of the `TOKEN`. I also paid for some of it, but the final result was roughly half purchased and half donated. `opus 4.6` was still very useful at the time, and it helped implement many features and establish a good foundation.
 - Thanks to everyone who helped test the project, including emoji老弟 @[z217-cpu](https://github.com/z217-cpu), 🐏🐏 @[Cloud-Lightning](https://github.com/Cloud-Lightning), and others.

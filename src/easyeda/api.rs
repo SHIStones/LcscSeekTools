@@ -68,7 +68,7 @@ fn shared_client(for_models: bool) -> Client {
     cell.get_or_init(|| {
         let idle_per_host = if for_models { 32 } else { 10 };
         Client::builder()
-            .user_agent(format!("seex/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("lcscseektools/{}", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(5))
             .read_timeout(std::time::Duration::from_secs(30))
             .pool_max_idle_per_host(idle_per_host)

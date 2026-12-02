@@ -6,10 +6,10 @@
 
 use gpui_kit::*;
 
-use crate::ui::app::{SeexUi, copy_to_clipboard, first_line};
+use crate::ui::app::{LcscSeekToolsUi, copy_to_clipboard, first_line};
 use crate::ui::{components, locale, theme};
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub(crate) fn history_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let history = self
             .state

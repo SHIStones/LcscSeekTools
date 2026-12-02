@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::monitor::{ExportProgressCallback, ExportProgressState, MonitorState};
 
-const DEFAULT_LIBRARY_NAME: &str = "SeExMerged";
+const DEFAULT_LIBRARY_NAME: &str = "LcscSeekToolsMerged";
 const DEFAULT_OUTPUT_DIR: &str = "export_export";
 
 pub struct ExportRequest {
@@ -179,7 +179,7 @@ fn create_temp_input_path() -> PathBuf {
         .map(|duration| duration.as_millis())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "seex_export_ids_{}_{}.txt",
+        "lcscseektools_export_ids_{}_{}.txt",
         std::process::id(),
         stamp
     ))

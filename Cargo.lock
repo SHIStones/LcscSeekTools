@@ -4035,6 +4035,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
+name = "lcscseektools"
+version = "2.3.0"
+dependencies = [
+ "arboard",
+ "cfb",
+ "chrono",
+ "clap",
+ "dark-light",
+ "directories",
+ "encoding_rs",
+ "futures-util",
+ "gpui-kit",
+ "log",
+ "raw-window-handle",
+ "regex",
+ "reqwest",
+ "resvg 0.48.1",
+ "rfd",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
+ "winresource",
+ "wry",
+]
+
+[[package]]
 name = "leak"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6653,34 +6681,6 @@ checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
 dependencies = [
  "core-foundation-sys",
  "libc",
-]
-
-[[package]]
-name = "seex"
-version = "2.2.0"
-dependencies = [
- "arboard",
- "cfb",
- "chrono",
- "clap",
- "dark-light",
- "directories",
- "encoding_rs",
- "futures-util",
- "gpui-kit",
- "log",
- "raw-window-handle",
- "regex",
- "reqwest",
- "resvg 0.48.1",
- "rfd",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "windows-sys 0.61.2",
- "winresource",
- "wry",
 ]
 
 [[package]]

@@ -37,7 +37,7 @@ mod platform {
     };
     use wry::dpi::{PhysicalPosition, PhysicalSize, Position, Size};
 
-    const CLASS_NAME: &str = "SeExWebPreviewHost";
+    const CLASS_NAME: &str = "LcscSeekToolsWebPreviewHost";
 
     /// Finds the public product page's own "数据手册" button, opens its dialog
     /// and keeps only the pin / pad / 3D columns visible. The whole viewport is
@@ -46,8 +46,8 @@ mod platform {
     /// the host it is ready, and only then is the hidden WebView shown.
     const PREVIEW_SCRIPT: &str = r##"
     (() => {
-      if (window.__seexPreviewInstalled) return;
-      window.__seexPreviewInstalled = true;
+      if (window.__lcscseektoolsPreviewInstalled) return;
+      window.__lcscseektoolsPreviewInstalled = true;
       let readyPosted = false;
 
       const notifyReady = () => {
@@ -55,7 +55,7 @@ mod platform {
         readyPosted = true;
         const post = () => {
           if (window.ipc && window.ipc.postMessage) {
-            window.ipc.postMessage('seex-preview-ready');
+            window.ipc.postMessage('lcscseektools-preview-ready');
           } else {
             setTimeout(post, 200);
           }
@@ -88,7 +88,7 @@ mod platform {
           column.style.flex = '0 0 auto';
         }
 
-        // The product page labels its three columns 引脚 / 焊盘; SeEx calls them
+        // The product page labels its three columns 引脚 / 焊盘; LcscSeekTools calls them
         // 原理图符号 / PCB封装 so the wording matches the rest of the app. Only
         // the text node is replaced, so any icon beside the label survives.
         const RENAMES = { '引脚': '原理图符号', '焊盘': 'PCB封装' };
@@ -137,8 +137,8 @@ mod platform {
         );
         row.style.zoom = String(scale);
 
-        if (dialog.dataset.seexShield !== '1') {
-          dialog.dataset.seexShield = '1';
+        if (dialog.dataset.lcscseektoolsShield !== '1') {
+          dialog.dataset.lcscseektoolsShield = '1';
           const insideRow = (target) => {
             const currentRow = Array.from(dialog.children).find(
               (node) => node.querySelector && node.querySelector('#containerId')
@@ -271,7 +271,7 @@ mod platform {
         }
     }
 
-    /// Whether SeEx, or the browser window it owns, is the window in front.
+    /// Whether LcscSeekTools, or the browser window it owns, is the window in front.
     fn app_in_front(app: HWND) -> bool {
         let front = unsafe { GetForegroundWindow() };
         !front.is_null() && (front == app || unsafe { GetParent(front) } == app)
@@ -288,8 +288,8 @@ mod platform {
     ///
     /// `hWndInsertAfter = NULL` is `HWND_TOP`, so a bare `SetWindowPos` lifts the
     /// browser above every other application on each follow tick — that is what
-    /// made SeEx look permanently pinned. The browser only has to sit above
-    /// GPUI's own composited surface while SeEx is the active app, or while the
+    /// made LcscSeekTools look permanently pinned. The browser only has to sit above
+    /// GPUI's own composited surface while LcscSeekTools is the active app, or while the
     /// user has pinned the window; once another window comes forward it must be
     /// free to fall behind.
     fn place_host(host: HWND, app: HWND, x: i32, y: i32, width: i32, height: i32) {
@@ -327,7 +327,7 @@ mod platform {
 
     fn create_host(app: HWND, bounds: &PixelBounds) -> Option<HWND> {
         let class_name = utf16(CLASS_NAME);
-        let title = utf16("SeEx Web preview");
+        let title = utf16("LcscSeekTools Web preview");
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
         if instance.is_null() {
             return None;
@@ -411,7 +411,7 @@ mod platform {
             .with_bounds(physical_rect(bounds.width, bounds.height))
             .with_initialization_script(PREVIEW_SCRIPT)
             .with_ipc_handler(move |request: wry::http::Request<String>| {
-                if request.body().trim() == "seex-preview-ready" {
+                if request.body().trim() == "lcscseektools-preview-ready" {
                     PAGE_READY.store(true, Ordering::SeqCst);
                 }
             })
@@ -546,7 +546,7 @@ mod platform {
             let run_id = id.clone();
             let run_bounds = bounds.clone();
             let spawned = thread::Builder::new()
-                .name("seex-webview".to_string())
+                .name("lcscseektools-webview".to_string())
                 .spawn(move || run(app, run_id, run_bounds, visible, receiver));
             if spawned.is_err() {
                 set_error(Some(

@@ -1,4 +1,4 @@
-//! Reusable pieces of the SeEx chrome.
+//! Reusable pieces of the LcscSeekTools chrome.
 //!
 //! Everything is sized off the token set in [`crate::ui::theme`]: 32px controls,
 //! 6–10px radii, a 1px hairline, and one blue accent. The visual language is an
@@ -906,7 +906,7 @@ pub fn hint(
     element: Stateful<Div>,
     text: impl Into<SharedString>,
     area: crate::ui::app::HintArea,
-    cx: &mut Context<crate::ui::app::SeexUi>,
+    cx: &mut Context<crate::ui::app::LcscSeekToolsUi>,
 ) -> Stateful<Div> {
     let text: SharedString = text.into();
     element.on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {

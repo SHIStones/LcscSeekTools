@@ -683,7 +683,7 @@ mod tests {
                 title: "BODY-H1.0".to_string(),
                 rotation_z: 0.0,
             }),
-            manufacturer: "SEEX".to_string(),
+            manufacturer: "LCSCSEEKTOOLS".to_string(),
             datasheet: String::new(),
             jlc_id: String::new(),
         }

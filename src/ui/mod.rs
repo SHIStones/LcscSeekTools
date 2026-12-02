@@ -1,7 +1,7 @@
-//! The GPUI front end for SeEx.
+//! The GPUI front end for LcscSeekTools.
 //!
 //! This tree is the replacement for the egui UI that still lives in `src/main.rs`
-//! on the `refactor/gpui-ui` branch. It is compiled both by the `seex-gpui` bin
+//! on the `refactor/gpui-ui` branch. It is compiled both by the `lcscseektools-gpui` bin
 //! (which pulls the non-UI modules in with `#[path]`) and, once the port lands,
 //! by the main binary directly.
 

@@ -393,7 +393,13 @@ fn extract_schlib_identity(pairs: &[(String, String)]) -> Option<String> {
 fn matches_param_name(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
-        "seex_component_id" | "supplier part" | "supplier part number" | "lcsc id"
+        // `seex_component_id` is the name older exports used; keep reading it
+        // so libraries written before the rename still merge correctly.
+        "lcscseektools_component_id"
+            | "seex_component_id"
+            | "supplier part"
+            | "supplier part number"
+            | "lcsc id"
     )
 }
 
@@ -1223,7 +1229,7 @@ mod tests {
                 designator: Some("U?".to_string()),
                 comment: Some(name.to_string()),
                 parameters: vec![SchlibParameter {
-                    name: "SEEX_COMPONENT_ID".to_string(),
+                    name: "LCSCSEEKTOOLS_COMPONENT_ID".to_string(),
                     value: component_id.to_string(),
                 }],
                 footprint_model_name: None,
@@ -1262,7 +1268,7 @@ mod tests {
             designator: Some("BUZZER?".to_string()),
             comment: Some(non_ascii_name.to_string()),
             parameters: vec![SchlibParameter {
-                name: "SEEX_COMPONENT_ID".to_string(),
+                name: "LCSCSEEKTOOLS_COMPONENT_ID".to_string(),
                 value: "C50387083".to_string(),
             }],
             footprint_model_name: None,
@@ -1273,7 +1279,7 @@ mod tests {
             designator: Some("U?".to_string()),
             comment: Some("COMP_A".to_string()),
             parameters: vec![SchlibParameter {
-                name: "SEEX_COMPONENT_ID".to_string(),
+                name: "LCSCSEEKTOOLS_COMPONENT_ID".to_string(),
                 value: "C2040".to_string(),
             }],
             footprint_model_name: None,
@@ -1314,7 +1320,7 @@ mod tests {
             designator: Some("J?".to_string()),
             comment: Some(name.to_string()),
             parameters: vec![SchlibParameter {
-                name: "SEEX_COMPONENT_ID".to_string(),
+                name: "LCSCSEEKTOOLS_COMPONENT_ID".to_string(),
                 value: "C424242".to_string(),
             }],
             footprint_model_name: None,

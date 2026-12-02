@@ -31,7 +31,7 @@ pub struct LcedaClient {
 impl LcedaClient {
     pub fn new() -> Self {
         let client = Client::builder()
-            .user_agent(format!("seex/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("lcscseektools/{}", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(35))
             .build()

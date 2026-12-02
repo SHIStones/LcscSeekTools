@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icons/seex.svg" alt="SeEx icon" width="200" />
+  <img src="assets/icons/lcscseektools.svg" alt="LcscSeekTools icon" width="200" />
 </p>
 
-<h1 align="center">SeEx (Seek and Export)</h1>
+<h1 align="center">LcscSeekTools (Seek and Export)</h1>
 
 <p align="center">
   <strong>Batch export LCSC components in formats supported by Altium Designer (AD) and KiCad.</strong>
@@ -21,11 +21,11 @@ The project history, in chronological order:
 
 - The project began with `nlbn` (Nice Library Bring now, a pun on "拿来吧你"). It was open-sourced and received a number of stars, but was later uploaded to `Gitee` without permission. I stopped maintaining `nlbn` and realized that many people do not read the `README` or `License`, and have little respect for copyright or other people's work. Since the project originally only had an English README, which many people could not understand, `nlbn` is no longer maintained.
 - While developing `nlbn`, I reverse-engineered parts of the `Altium Designer` file format and gradually created `npnp` (Normalize Pin Net Pad, a pun on "牛批牛批"). It was also open-sourced and copied. A corresponding `GUI` tool was then created using `tauri2`. Although it was rough, it helped many users solve their problems.
-- That GUI tool became the current `seex` (Seek and Export). It originally called the `npnp` `cli` for exports, which meant maintaining two repositories. After the refactor, `seex` no longer depends on `npnp`; it contains the required functionality directly and uses the `gpui-kit` (GPUI) GUI framework, with `egui/eframe` removed. `npnp` may also continue to be maintained for users who need it in `CI` workflows.
+- That GUI tool became the current `LcscSeekTools` (Seek and Export). It originally called the `npnp` `cli` for exports, which meant maintaining two repositories. After the refactor, `LcscSeekTools` no longer depends on `npnp`; it contains the required functionality directly and uses the `gpui-kit` (GPUI) GUI framework, with `egui/eframe` removed. `npnp` may also continue to be maintained for users who need it in `CI` workflows.
 - If you have a feature you would like to see, please contact me. Email: `lampmud@163.com` / `ybinlew@gmail.com`. You can also open an issue.
 - Please do not rewrite this tool in `python`. Python is not my `taste`. Thank you for understanding.
 
-## What Can SeEx Do?
+## What Can LcscSeekTools Do?
 
 ### KiCad
 
@@ -42,14 +42,14 @@ The project history, in chronological order:
 
 - [x] Export metadata in Chinese or English.
 - [x] Use multiple threads for downloads.
-- [x] Add new components to existing libraries exported by `seex`.
+- [x] Add new components to existing libraries exported by `LcscSeekTools`.
 - [x] Customize schematic stroke and fill colors.
 - [x] Export `3D` models independently.
 
 ## Supported EDA Versions
 
 > [!NOTE]
-> These are the versions currently known to work. SeEx may support additional versions. If a library exported by SeEx cannot be opened by an older EDA version, please open an issue so compatibility can be considered.
+> These are the versions currently known to work. LcscSeekTools may support additional versions. If a library exported by LcscSeekTools cannot be opened by an older EDA version, please open an issue so compatibility can be considered.
 
 - [x] `KiCad 9.0` to `Latest`
 - [x] `Altium Designer 23.x` to `Latest`
@@ -61,21 +61,21 @@ The project history, in chronological order:
 - [ ] Keep improving interactions and usability, refine the icons, and try new design languages.
 - [ ] Explore a broadly applicable way to remove or hide parts of `3D` models, such as specific markings.
 
-## Who Would SeEx Like to Contribute?
+## Who Would LcscSeekTools Like to Contribute?
 
 - [x] People with software design experience who can help maintain the software over time.
 - [x] People with good visual judgment who can provide valuable design feedback.
 - [x] Designers who can help redesign the software icon and interface layout.
 - [x] People who may have a better name for the software.
 
-## What Will SeEx Not Support?
+## What Will LcscSeekTools Not Support?
 
 > [!NOTE]
-> 1. SeEx will not add its own native `3D` renderer. The Preview tab embeds LCSC's own web preview (SVG + WebGL), so the pin/pad/3D panes and their interactions are exactly the browser's implementation.
+> 1. LcscSeekTools will not add its own native `3D` renderer. The Preview tab embeds LCSC's own web preview (SVG + WebGL), so the pin/pad/3D panes and their interactions are exactly the browser's implementation.
 > 2. The GUI framework will not be replaced in the short term unless a better framework becomes available.
 
 <table>
-  <summary>SeEx GUI Preview</summary>
+  <summary>LcscSeekTools GUI Preview</summary>
 
   <table>
     <tr>

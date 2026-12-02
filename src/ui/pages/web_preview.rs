@@ -7,7 +7,7 @@
 
 use gpui_kit::*;
 
-use crate::ui::app::SeexUi;
+use crate::ui::app::LcscSeekToolsUi;
 use crate::ui::{components, locale, theme, webview};
 
 /// The height the page header reserves. The embedded browser is a native child
@@ -76,7 +76,7 @@ fn explain(error: &str) -> (SharedString, SharedString) {
     }
 }
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub(crate) fn web_preview_page(
         &mut self,
         window: &mut Window,

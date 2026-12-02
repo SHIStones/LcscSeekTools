@@ -417,7 +417,11 @@ mod tests {
             parameter_value(&metadata, "Manufacturer Part"),
             Some("RP2040")
         );
-        for removed in ["SEEX_AUTHOR", "SEEX_PROJECT_URL", "SEEX_COMPONENT_ID"] {
+        for removed in [
+            "LCSCSEEKTOOLS_AUTHOR",
+            "LCSCSEEKTOOLS_PROJECT_URL",
+            "LCSCSEEKTOOLS_COMPONENT_ID",
+        ] {
             assert_eq!(
                 parameter_value(&metadata, removed),
                 None,

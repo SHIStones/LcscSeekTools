@@ -7,7 +7,7 @@
 use gpui_kit::component::input::Input;
 use gpui_kit::*;
 
-use crate::ui::app::{FileDialogKind, HintArea, InputSlot, SeexUi};
+use crate::ui::app::{FileDialogKind, HintArea, InputSlot, LcscSeekToolsUi};
 use crate::ui::locale::Lang;
 use crate::ui::{components, locale, theme};
 
@@ -77,7 +77,7 @@ fn failure_reason(result: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub(crate) fn export_page(
         &mut self,
         window: &mut Window,

@@ -7,12 +7,12 @@
 use gpui_kit::component::input::Textarea;
 use gpui_kit::*;
 
-use crate::ui::app::{ManualImportStatus, SeexUi};
+use crate::ui::app::{LcscSeekToolsUi, ManualImportStatus};
 use crate::ui::{components, locale, theme};
 
 const BODY: f32 = theme::FONT_BODY;
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub(crate) fn monitor_page(
         &mut self,
         _window: &mut Window,

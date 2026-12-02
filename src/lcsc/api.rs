@@ -18,7 +18,7 @@ impl LcscClient {
     pub fn new() -> Self {
         let client = Client::builder()
             .user_agent(format!(
-                "seex/{} (+https://github.com/ref42/seex)",
+                "lcscseektools/{} (+https://github.com/SHIStones/LcscSeekTools)",
                 env!("CARGO_PKG_VERSION")
             ))
             .connect_timeout(Duration::from_secs(5))

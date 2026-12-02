@@ -10,8 +10,8 @@ use encoding_rs::WINDOWS_1252;
 use crate::error::Result;
 
 const LIBRARY_DATA_TEMPLATE: &str = include_str!("pcblib_library_data_template.txt");
-const SEEX_AUTHOR: &str = "ref42";
-const SEEX_PROJECT_URL: &str = "https://github.com/ref42/seex";
+const LCSCSEEKTOOLS_AUTHOR: &str = "ref42";
+const LCSCSEEKTOOLS_PROJECT_URL: &str = "https://github.com/SHIStones/LcscSeekTools";
 
 pub const LAYER_TOP: u8 = 1;
 pub const LAYER_BOTTOM: u8 = 32;
@@ -62,7 +62,7 @@ pub struct PcbLibrary {
 impl Default for PcbLibrary {
     fn default() -> Self {
         Self {
-            unique_id: stable_alpha_id("SEEX-PCBLIB", "library"),
+            unique_id: stable_alpha_id("LCSCSEEKTOOLS-PCBLIB", "library"),
             components: Vec::new(),
             models: Vec::new(),
         }
@@ -120,7 +120,7 @@ pub(crate) fn scratch_payload_path() -> PathBuf {
 fn scratch_path(kind: &str, extension: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     std::env::temp_dir().join(format!(
-        "seex_{kind}_{}_{}.{extension}",
+        "lcscseektools_{kind}_{}_{}.{extension}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
@@ -727,8 +727,8 @@ fn component_parameters_bytes(component: &PcbComponent) -> Vec<u8> {
     let mut params = Params::default();
     params.push("PATTERN", &component.name);
     params.push("HEIGHT", component.height_raw.to_string());
-    params.push("SEEX_AUTHOR", SEEX_AUTHOR);
-    params.push("SEEX_PROJECT_URL", SEEX_PROJECT_URL);
+    params.push("LCSCSEEKTOOLS_AUTHOR", LCSCSEEKTOOLS_AUTHOR);
+    params.push("LCSCSEEKTOOLS_PROJECT_URL", LCSCSEEKTOOLS_PROJECT_URL);
     writer.write_cstring_param_block(&params);
     writer.into_inner()
 }

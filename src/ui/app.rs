@@ -117,7 +117,7 @@ pub enum HintArea {
     ExportToggles,
 }
 
-pub struct SeexUi {
+pub struct LcscSeekToolsUi {
     pub state: Arc<Mutex<MonitorState>>,
     pub page: Page,
     /// Whether the navigation rail is narrowed to its icons.
@@ -171,25 +171,25 @@ pub struct SeexUi {
 }
 
 pub fn app_title() -> String {
-    "SeEx: seek and export".to_string()
+    "LcscSeekTools: seek and export".to_string()
 }
 
 // The pin glyphs are not part of the hundred icons the component library ships
 // by default, so they are bundled here and merged over that set.
-gpui_kit::assets::icon_assets!(SeexIcons, [Pin, PinOff]);
+gpui_kit::assets::icon_assets!(LcscSeekToolsIcons, [Pin, PinOff]);
 
 /// The product mark, shared with the window icon that `build.rs` embeds.
 ///
 /// Drawn from the vector rather than the PNG: GPUI paints an SVG in a single
 /// colour, which turns this two-tone mark into a clean monochrome glyph — the
 /// look the title bar wants — and it stays crisp at any size.
-const LOGO_SVG: &[u8] = include_bytes!("../../assets/icons/seex.svg");
+const LOGO_SVG: &[u8] = include_bytes!("../../assets/icons/lcscseektools.svg");
 
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if let Some(bytes) = SeexIcons.load(path)? {
+        if let Some(bytes) = LcscSeekToolsIcons.load(path)? {
             return Ok(Some(bytes));
         }
         gpui_kit::assets::Assets.load(path)
@@ -197,19 +197,19 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
-        paths.extend(SeexIcons.list(path)?);
+        paths.extend(LcscSeekToolsIcons.list(path)?);
         paths.sort();
         paths.dedup();
         Ok(paths)
     }
 }
 
-/// Which page the window opens on. Debug builds honour `SEEX_PAGE` so a page
+/// Which page the window opens on. Debug builds honour `LCSCSEEKTOOLS_PAGE` so a page
 /// can be inspected without clicking through the rail; release builds always
 /// start on the search page.
 fn start_page() -> Page {
     if cfg!(debug_assertions) {
-        if let Ok(value) = std::env::var("SEEX_PAGE") {
+        if let Ok(value) = std::env::var("LCSCSEEKTOOLS_PAGE") {
             return match value.as_str() {
                 "export" => Page::Export,
                 "preview" => Page::Preview,
@@ -478,11 +478,11 @@ pub fn run() {
 
         let opened = cx.open_window(options, |window, cx| {
             window.set_window_title(&app_title());
-            let view = cx.new(|cx| SeexUi::new(window, cx));
+            let view = cx.new(|cx| LcscSeekToolsUi::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx).bg(theme::app_bg()))
         });
         if let Err(error) = opened {
-            eprintln!("SeEx: could not open its window: {error}");
+            eprintln!("LcscSeekTools: could not open its window: {error}");
         } else {
             round_window_corners();
             apply_dark_titlebar(theme::is_dark_mode());
@@ -526,7 +526,7 @@ pub fn mono_font(installed: &[String]) -> &'static str {
         .unwrap_or_else(|| system_font(installed))
 }
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Closing hides the window behind the tray, or quits outright — the
         // choice lives in the quick-widget settings and is mirrored into that
@@ -552,7 +552,7 @@ impl SeexUi {
         // Debug builds can seed the queue so a page can be inspected without
         // typing into the import box first.
         if cfg!(debug_assertions) {
-            if let Ok(seed) = std::env::var("SEEX_IMPORT") {
+            if let Ok(seed) = std::env::var("LCSCSEEKTOOLS_IMPORT") {
                 if let Ok(mut state) = state.lock() {
                     state.import_text(seed);
                 }
@@ -1008,7 +1008,7 @@ impl SeexUi {
                     .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_color())
-                    .child("SeEx"),
+                    .child("LcscSeekTools"),
             )
             .child(
                 div()
@@ -1270,7 +1270,7 @@ impl SeexUi {
     }
 }
 
-impl Render for SeexUi {
+impl Render for LcscSeekToolsUi {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_pending_input_values(window, cx);
 
@@ -1412,7 +1412,7 @@ fn set_windows_app_id() {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
-    let app_id: Vec<u16> = OsStr::new("Ref42.SeEx")
+    let app_id: Vec<u16> = OsStr::new("Ref42.LcscSeekTools")
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();

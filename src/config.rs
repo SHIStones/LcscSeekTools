@@ -204,7 +204,7 @@ impl Default for ExportConfig {
             kicad_mode: "full".to_string(),
             merge: false,
             append: false,
-            library_name: "SeExMerged".to_string(),
+            library_name: "LcscSeekToolsMerged".to_string(),
             parallel: 4,
             continue_on_error: false,
             lcsc_english: false,
@@ -219,7 +219,7 @@ impl Default for ExportConfig {
 
 impl AppConfig {
     fn config_path() -> PathBuf {
-        ProjectDirs::from("com", "ref42", "SeExEgui")
+        ProjectDirs::from("com", "ref42", "LcscSeekTools")
             .map(|dirs| dirs.config_dir().join(CONFIG_FILENAME))
             .or_else(|| {
                 std::env::current_exe()
@@ -229,12 +229,27 @@ impl AppConfig {
             .unwrap_or_else(|| PathBuf::from(CONFIG_FILENAME))
     }
 
+    /// Where the pre-rename release kept its settings. Only read once, so an
+    /// upgrade keeps the user's export paths and symbol style instead of
+    /// resetting them; new installs never write here.
+    fn legacy_config_path() -> Option<PathBuf> {
+        ProjectDirs::from("com", "ref42", "SeExEgui")
+            .map(|dirs| dirs.config_dir().join(CONFIG_FILENAME))
+    }
+
     pub fn load() -> Self {
         let path = Self::config_path();
-        match fs::read_to_string(&path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-            Err(_) => Self::default(),
+        if let Ok(content) = fs::read_to_string(&path) {
+            return serde_json::from_str(&content).unwrap_or_default();
         }
+        if let Some(legacy) = Self::legacy_config_path() {
+            if let Ok(content) = fs::read_to_string(&legacy) {
+                let config: Self = serde_json::from_str(&content).unwrap_or_default();
+                config.save();
+                return config;
+            }
+        }
+        Self::default()
     }
 
     pub fn save(&self) {

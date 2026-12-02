@@ -7,7 +7,7 @@
 use gpui_kit::*;
 
 use crate::config::{LineWidth, MILS_PER_SYMBOL_UNIT, ResistorStyle, SymbolConfig};
-use crate::ui::app::SeexUi;
+use crate::ui::app::LcscSeekToolsUi;
 use crate::ui::{components, locale, theme};
 
 /// A small, deliberate palette: the colours Altium symbols normally use, plus
@@ -57,7 +57,7 @@ fn color_picker(
     id: &'static str,
     current: [u8; 3],
     setter: ColorSetter,
-    cx: &mut Context<SeexUi>,
+    cx: &mut Context<LcscSeekToolsUi>,
 ) -> impl IntoElement {
     let mut row = div().flex().flex_row().items_center().gap(px(5.0));
     for (index, color) in PALETTE.iter().copied().enumerate() {
@@ -252,7 +252,7 @@ fn preview_canvas(cfg: &SymbolConfig) -> Div {
     canvas
 }
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub(crate) fn symbol_settings_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let cfg = self.symbol.clone();
 

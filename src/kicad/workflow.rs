@@ -677,7 +677,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let output = std::env::temp_dir().join(format!("seex_kicad_present_{stamp}"));
+        let output = std::env::temp_dir().join(format!("lcscseektools_kicad_present_{stamp}"));
         let manager = LibraryManager::from_options(&KicadLibraryOptions {
             output: output.clone(),
             library_name: Some("lib".to_string()),
@@ -737,7 +737,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let output = std::env::temp_dir().join(format!("seex_kicad_append_{stamp}"));
+        let output = std::env::temp_dir().join(format!("lcscseektools_kicad_append_{stamp}"));
         let library = KicadLibraryOptions {
             output: output.clone(),
             library_name: Some("lib".to_string()),

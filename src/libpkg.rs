@@ -1,7 +1,7 @@
 //! Altium integrated library packages (`.LibPkg`).
 //!
 //! A package is an INI-style project file that lists the source libraries it
-//! owns. SeEx only ever deals with the two-document form the user asked for:
+//! owns. LcscSeekTools only ever deals with the two-document form the user asked for:
 //! a `PCB.PcbLib` and a `SCH.SchLib` beside the package file. An existing
 //! package may name its documents anything (and may keep them in subfolders),
 //! so the documents are read out of the file rather than assumed.
@@ -14,7 +14,7 @@ use crate::util::sanitize_filename;
 
 /// The default package name, without its extension.
 pub const DEFAULT_PACKAGE_NAME: &str = "立创器件库";
-/// The two library file names a package SeEx creates always uses.
+/// The two library file names a package LcscSeekTools creates always uses.
 pub const PACKAGE_SCHLIB: &str = "SCH.SchLib";
 pub const PACKAGE_PCBLIB: &str = "PCB.PcbLib";
 
@@ -120,8 +120,8 @@ pub fn resolve_existing(package: &Path) -> Result<LibPkgPaths> {
 
 /// Writes the package file that ties the two libraries together.
 ///
-/// Only called for a package SeEx creates: an existing package is left exactly
-/// as the user has it, because it may list documents SeEx knows nothing about.
+/// Only called for a package LcscSeekTools creates: an existing package is left exactly
+/// as the user has it, because it may list documents LcscSeekTools knows nothing about.
 pub fn write_package(paths: &LibPkgPaths) -> Result<()> {
     if !paths.create {
         return Ok(());
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_new_package_uses_the_two_conventional_names() {
-        let directory = std::env::temp_dir().join("seex-libpkg-test-new");
+        let directory = std::env::temp_dir().join("lcscseektools-libpkg-test-new");
         let paths = resolve(directory.to_str().unwrap(), "立创器件库", "").unwrap();
         assert!(paths.create);
         assert_eq!(paths.schlib.file_name().unwrap(), PACKAGE_SCHLIB);
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn a_written_package_lists_the_two_libraries() {
         let directory =
-            std::env::temp_dir().join(format!("seex-libpkg-write-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lcscseektools-libpkg-write-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let paths = LibPkgPaths {
             package: directory.join("Test.LibPkg"),
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn an_existing_package_resolves_the_files_it_names() {
         let directory =
-            std::env::temp_dir().join(format!("seex-libpkg-read-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lcscseektools-libpkg-read-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let package = directory.join("Existing.LibPkg");
         fs::write(&package, SAMPLE).unwrap();

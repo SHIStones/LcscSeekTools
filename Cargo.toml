@@ -1,6 +1,6 @@
 [package]
-name = "seex"
-version = "2.2.0"
+name = "lcscseektools"
+version = "2.3.0"
 edition = "2024"
 description = "An EDA library exporter for Altium Designer and KiCad."
 license-file = "LICENSE"
@@ -13,7 +13,7 @@ panic = "abort"
 
 # The preview rasterizer is CPU-bound; optimizing the app crate in dev builds
 # keeps `cargo run` usable for dragging and zooming without a release build.
-[profile.dev.package.seex]
+[profile.dev.package.lcscseektools]
 opt-level = 2
 strip = "symbols"
 incremental = false

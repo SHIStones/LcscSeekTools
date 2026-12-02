@@ -95,7 +95,7 @@ pub fn paint(
                 over(&mut c, edge, card);
             }
 
-            // SeEx mark: dark blue ring with an orange downward arrow.
+            // LcscSeekTools mark: dark blue ring with an orange downward arrow.
             let ring_r = 13.0 * s;
             let ring = ((px - centre).powi(2) + (py - centre).powi(2)).sqrt();
             let ring_cov = coverage((ring - ring_r).abs() - 1.3 * s);

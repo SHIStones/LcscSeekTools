@@ -4,10 +4,10 @@
 use gpui_kit::*;
 
 use crate::config::{CloseAction, QuickSize};
-use crate::ui::app::{SeexUi, ThemePref};
+use crate::ui::app::{LcscSeekToolsUi, ThemePref};
 use crate::ui::{components, locale, theme};
 
-impl SeexUi {
+impl LcscSeekToolsUi {
     pub(crate) fn settings_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.theme_pref;
         let quick = self.quick.clone();
@@ -236,7 +236,7 @@ impl SeexUi {
                         .text_size(px(theme::FONT_LABEL))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::text_color())
-                        .child(format!("SeEx {}", env!("CARGO_PKG_VERSION"))),
+                        .child(format!("LcscSeekTools {}", env!("CARGO_PKG_VERSION"))),
                 ),
         );
 

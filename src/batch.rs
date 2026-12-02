@@ -65,7 +65,7 @@ pub async fn export_batch(client: &LcedaClient, options: BatchOptions) -> Result
     if options.merge {
         let mut summary = export_batch_merged(client, options.clone(), targets).await?;
         if let Some(libpkg) = &options.libpkg {
-            // Only a package SeEx creates is written: an existing one belongs
+            // Only a package LcscSeekTools creates is written: an existing one belongs
             // to the user and may list documents this export knows nothing of.
             // The package is only written once both libraries are actually on
             // disk, so a failed run cannot leave a package pointing at nothing.
@@ -713,7 +713,7 @@ async fn export_batch_merged_append(
     Ok(summary)
 }
 
-/// Writes into a merged library that seex itself produced.
+/// Writes into a merged library that lcscseektools itself produced.
 ///
 /// A library the user has marked read-only (or that a copy left read-only) cannot be
 /// overwritten as it is, and an append into it would otherwise fail with a bare
@@ -1452,7 +1452,7 @@ mod tests {
     #[test]
     fn makes_a_read_only_library_writable_again() {
         let path = std::env::temp_dir().join(format!(
-            "seex_readonly_{}.txt",
+            "lcscseektools_readonly_{}.txt",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1467,7 +1467,7 @@ mod tests {
         // Whether a write is actually refused in this state depends on the
         // user: root writes to a read-only file regardless, and the containers
         // the distro builds run in are root. That is a property of the platform,
-        // not of seex; what seex has to do is clear the flag itself, so the flag
+        // not of lcscseektools; what lcscseektools has to do is clear the flag itself, so the flag
         // is what is checked either side of the call.
         make_writable(&path).unwrap();
         assert!(!fs::metadata(&path).unwrap().permissions().readonly());

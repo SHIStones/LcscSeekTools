@@ -1,4 +1,4 @@
-//! The SeEx palette and font plumbing.
+//! The LcscSeekTools palette and font plumbing.
 //!
 //! The colours follow an Ant Design style token set: a neutral grey page, white
 //! cards, one saturated blue for anything interactive, and a three-step text

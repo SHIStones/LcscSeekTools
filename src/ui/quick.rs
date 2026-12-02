@@ -4,12 +4,12 @@
 //!
 //! There are two hosts, both created up front on the same thread:
 //!
-//! * `SeEx Quick Icon` — the collapsed widget. A `WS_EX_LAYERED` window with no
+//! * `LcscSeekTools Quick Icon` — the collapsed widget. A `WS_EX_LAYERED` window with no
 //!   child windows; `UpdateLayeredWindow` supplies a hand-painted card, icon and
 //!   light shadow (see `quick_icon.rs`). This is Snow Shot's
 //!   `WA_TranslucentBackground` recipe: the window manager sees per-pixel alpha
 //!   rather than an opaque rectangle, so it does not draw its wide popup shadow.
-//! * `SeEx Quick` — the expanded input bar, an ordinary popup holding a wry
+//! * `LcscSeekTools Quick` — the expanded input bar, an ordinary popup holding a wry
 //!   WebView2 child window. It is only shown while the user is typing.
 //!
 //! Making the WebView's own host layered does not work: LWA_COLORKEY punches
@@ -36,9 +36,9 @@ pub const EXPANDED_W: i32 = 320;
 pub const PAD: i32 = 12;
 const MARGIN: i32 = 24;
 
-const CLASS_NAME: &str = "SeExQuickPanel";
-const WINDOW_TITLE: &str = "SeEx Quick";
-const ICON_TITLE: &str = "SeEx Quick Icon";
+const CLASS_NAME: &str = "LcscSeekToolsQuickPanel";
+const WINDOW_TITLE: &str = "LcscSeekTools Quick";
+const ICON_TITLE: &str = "LcscSeekTools Quick Icon";
 
 const WM_TRAY: u32 = 0x8000 + 1; // WM_APP + 1
 const TRAY_ID: u32 = 1;
@@ -306,7 +306,9 @@ fn run(receiver: Receiver<Command>) {
             }
             if let Some(webview) = webview {
                 let _ = webview.set_bounds(wry_rect(width, panel_h));
-                let _ = webview.evaluate_script("window.seexExpanded && window.seexExpanded(true)");
+                let _ = webview.evaluate_script(
+                    "window.lcscseektoolsExpanded && window.lcscseektoolsExpanded(true)",
+                );
             }
         } else {
             place_icon(icon_host);
@@ -358,7 +360,7 @@ fn run(receiver: Receiver<Command>) {
                     redraw_icon(icon_host);
                     if let Some(webview) = webview.as_ref() {
                         let _ = webview.evaluate_script(&format!(
-                            "window.seexResult && window.seexResult({})",
+                            "window.lcscseektoolsResult && window.lcscseektoolsResult({})",
                             if ok { "true" } else { "false" }
                         ));
                     }
@@ -624,7 +626,7 @@ fn add_tray_icon(host: *mut core::ffi::c_void) {
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = WM_TRAY;
     data.hIcon = icon;
-    for (slot, value) in data.szTip.iter_mut().zip(utf16("SeEx").iter()) {
+    for (slot, value) in data.szTip.iter_mut().zip(utf16("LcscSeekTools").iter()) {
         *slot = *value;
     }
     unsafe {
@@ -680,7 +682,7 @@ fn show_tray_menu(host: *mut core::ffi::c_void) {
         TrackPopupMenu, WM_NULL,
     };
 
-    let show = utf16(crate::ui::locale::t("Show SeEx", "显示主窗口"));
+    let show = utf16(crate::ui::locale::t("Show LcscSeekTools", "显示主窗口"));
     let quit = utf16(crate::ui::locale::t("Quit", "退出"));
 
     unsafe {
@@ -973,7 +975,7 @@ const PANEL_HTML: &str = r##"<!doctype html>
   // Dragging belongs to the separate collapsed window. In the expanded bar the
   // mark is simply the button that folds it back.
   logo.onclick = () => post('collapse');
-  window.seexExpanded = (on) => {
+  window.lcscseektoolsExpanded = (on) => {
     document.body.classList.toggle('expanded', on);
     if (on) setTimeout(() => part.focus(), 120);
   };
@@ -990,11 +992,11 @@ const PANEL_HTML: &str = r##"<!doctype html>
     if (e.key === 'Escape') post('collapse');
   });
 
-  window.seexResult = (ok) => {
+  window.lcscseektoolsResult = (ok) => {
     dot.style.background = ok ? '#52C41A' : '#FF4D4F';
     dot.style.opacity = '1';
-    clearTimeout(window.__seexDot);
-    window.__seexDot = setTimeout(() => { dot.style.opacity = '0'; }, 2200);
+    clearTimeout(window.__lcscseektoolsDot);
+    window.__lcscseektoolsDot = setTimeout(() => { dot.style.opacity = '0'; }, 2200);
   };
 </script>
 </body></html>"##;

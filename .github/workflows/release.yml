@@ -1,7 +1,7 @@
 name: build-release
 
-# Reusable pipeline called by deploy.yml: builds every platform and publishes
-# the release assets (bare executable, portable zip, Windows installer).
+# Reusable pipeline called by deploy.yml: builds the Windows executables and
+# publishes the release assets (bare exe, portable zip, installer).
 on:
   workflow_call:
     inputs:
@@ -17,9 +17,9 @@ jobs:
   build:
     name: build ${{ matrix.asset_suffix }}
     runs-on: ${{ matrix.os }}
-    # The aarch64 runners do not always have enough memory for the fat-LTO
-    # release profile, so a failure there must not block the other platforms
-    # (or the release itself) from shipping.
+    # The aarch64 runner does not always have enough memory for the fat-LTO
+    # release profile, so a failure there must not block the x64 build (or the
+    # release itself) from shipping.
     continue-on-error: ${{ contains(matrix.target, 'aarch64') }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
@@ -30,33 +30,13 @@ jobs:
           - os: windows-2025-vs2026
             target: x86_64-pc-windows-msvc
             asset_suffix: windows-x86_64
-            binary: seex.exe
+            binary: lcscseektools.exe
             archive: zip
           - os: windows-11-vs2026-arm
             target: aarch64-pc-windows-msvc
             asset_suffix: windows-aarch64
-            binary: seex.exe
+            binary: lcscseektools.exe
             archive: zip
-          - os: ubuntu-26.04
-            target: x86_64-unknown-linux-gnu
-            asset_suffix: linux-x86_64
-            binary: seex
-            archive: tar.gz
-          - os: ubuntu-26.04-arm
-            target: aarch64-unknown-linux-gnu
-            asset_suffix: linux-aarch64
-            binary: seex
-            archive: tar.gz
-          - os: macos-26-intel
-            target: x86_64-apple-darwin
-            asset_suffix: macos-x86_64
-            binary: seex
-            archive: tar.gz
-          - os: macos-26
-            target: aarch64-apple-darwin
-            asset_suffix: macos-aarch64
-            binary: seex
-            archive: tar.gz
 
     steps:
       - name: Checkout release tag
@@ -68,17 +48,6 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev libx11-dev libxi-dev libxcb1-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxcursor-dev libxrandr-dev libxinerama-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev \
-            libegl1-mesa-dev libgtk-3-dev libdbus-1-dev libudev-dev
 
       - name: Install Inno Setup
         if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
@@ -97,7 +66,7 @@ jobs:
           # Thin LTO keeps peak memory low enough for the ARM runners while
           # still optimising across crates.
           CARGO_PROFILE_RELEASE_LTO: ${{ contains(matrix.target, 'aarch64') && 'thin' || 'fat' }}
-        run: cargo build --release --locked --target ${{ matrix.target }} --bin seex
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin lcscseektools
 
       - name: Package Windows binary
         if: runner.os == 'Windows'
@@ -105,7 +74,7 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $version = $tag.TrimStart('v')
-          $name = "seex-$tag-${{ matrix.asset_suffix }}"
+          $name = "lcscseektools-$tag-${{ matrix.asset_suffix }}"
           $bin = "target\${{ matrix.target }}\release\${{ matrix.binary }}"
           $assets = New-Object System.Collections.Generic.List[string]
 
@@ -122,42 +91,42 @@ jobs:
           if ('${{ matrix.target }}' -eq 'x86_64-pc-windows-msvc') {
             $setupBase = "$name-setup"
             $iss = "$setupBase.iss"
-            $icon = (Get-ChildItem "target\${{ matrix.target }}\release\build\seex-*\out\seex.ico" | Select-Object -First 1).FullName
+            $icon = (Get-ChildItem "target\${{ matrix.target }}\release\build\lcscseektools-*\out\lcscseektools.ico" | Select-Object -First 1).FullName
             @(
               '[Setup]'
               'AppId={{A5AE338A-F870-4DB2-98A1-03C7B012A699}'
-              'AppName=SeEx'
+              'AppName=LcscSeekTools'
               "AppVersion=$version"
-              "AppVerName=SeEx $version"
+              "AppVerName=LcscSeekTools $version"
               'AppPublisher=Ref42'
-              'AppPublisherURL=https://github.com/ref42/seex'
-              'AppSupportURL=https://github.com/ref42/seex'
-              'AppUpdatesURL=https://github.com/ref42/seex/releases'
+              'AppPublisherURL=https://github.com/SHIStones/LcscSeekTools'
+              'AppSupportURL=https://github.com/SHIStones/LcscSeekTools'
+              'AppUpdatesURL=https://github.com/SHIStones/LcscSeekTools/releases'
               'ArchitecturesAllowed=x64'
               'ArchitecturesInstallIn64BitMode=x64'
-              'DefaultDirName={autopf}\SeEx'
-              'DefaultGroupName=SeEx'
+              'DefaultDirName={autopf}\LcscSeekTools'
+              'DefaultGroupName=LcscSeekTools'
               'DisableProgramGroupPage=yes'
               'OutputDir=.'
               "OutputBaseFilename=$setupBase"
               "SetupIconFile=$icon"
-              "UninstallDisplayName=SeEx $version"
+              "UninstallDisplayName=LcscSeekTools $version"
               'Compression=lzma'
               'SolidCompression=yes'
-              'UninstallDisplayIcon={app}\seex.exe'
+              'UninstallDisplayIcon={app}\lcscseektools.exe'
               ''
               '[Files]'
               "Source: `"$bin`"; DestDir: `"{app}`"; Flags: ignoreversion"
               ''
               '[Icons]'
-              'Name: "{group}\SeEx"; Filename: "{app}\seex.exe"'
-              'Name: "{autodesktop}\SeEx"; Filename: "{app}\seex.exe"; Tasks: desktopicon'
+              'Name: "{group}\LcscSeekTools"; Filename: "{app}\lcscseektools.exe"'
+              'Name: "{autodesktop}\LcscSeekTools"; Filename: "{app}\lcscseektools.exe"; Tasks: desktopicon'
               ''
               '[Tasks]'
               'Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked'
               ''
               '[Run]'
-              'Filename: "{app}\seex.exe"; Description: "Launch SeEx"; Flags: nowait postinstall skipifsilent'
+              'Filename: "{app}\lcscseektools.exe"; Description: "Launch LcscSeekTools"; Flags: nowait postinstall skipifsilent'
             ) | Set-Content -Path $iss -Encoding UTF8
             & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" $iss
             $assets.Add("$setupBase.exe")
@@ -167,73 +136,17 @@ jobs:
           $assets | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           'EOF' | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Package Unix binary
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="seex-${RELEASE_TAG}-${{ matrix.asset_suffix }}"
-          mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/$name/"
-          asset="$name.${{ matrix.archive }}"
-          tar -czf "$asset" -C dist "$name"
-          echo "ASSETS=$asset" >> "$GITHUB_ENV"
-
       - name: Upload platform artifact
         uses: actions/upload-artifact@v7
         with:
-          name: seex-${{ inputs.tag }}-${{ matrix.asset_suffix }}
+          name: lcscseektools-${{ inputs.tag }}-${{ matrix.asset_suffix }}
           path: |
             ${{ env.ASSETS }}
-
-  build-linux-distro:
-    name: build ${{ matrix.asset_suffix }}
-    runs-on: ubuntu-26.04
-    # Extra distro packages are a bonus: their failure must not block the
-    # main release assets.
-    continue-on-error: true
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - container: fedora:latest
-            asset_suffix: fedora-x86_64
-            install: dnf install -y git ca-certificates rust cargo gcc gcc-c++ make pkgconf-pkg-config openssl-devel libX11-devel libXi-devel libxcb-devel libXcursor-devel libXrandr-devel libXinerama-devel libxkbcommon-devel libxkbcommon-x11-devel wayland-devel mesa-libGL-devel mesa-libEGL-devel gtk3-devel dbus-devel systemd-devel
-          - container: archlinux:latest
-            asset_suffix: arch-x86_64
-            install: sed -i "/^DisableSandbox/d; /^\[options\]/a DisableSandbox" /etc/pacman.conf && pacman -Syu --noconfirm --needed git ca-certificates base-devel rust cargo pkgconf openssl libx11 libxi libxcb libxcursor libxrandr libxinerama libxkbcommon libxkbcommon-x11 wayland mesa gtk3 dbus systemd-libs
-
-    steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-
-      - name: Build in distro container
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="seex-${RELEASE_TAG}-${{ matrix.asset_suffix }}"
-          docker run --rm \
-            -v "$PWD:/work" -w /work \
-            -e PACKAGE_NAME="$name" \
-            '${{ matrix.container }}' \
-            bash -lc '${{ matrix.install }} && cargo test --locked && cargo build --release --locked --bin seex && mkdir -p "dist/$PACKAGE_NAME" && cp target/release/seex "dist/$PACKAGE_NAME/"'
-          tar -czf "$name.tar.gz" -C dist "$name"
-          echo "ASSETS=$name.tar.gz" >> "$GITHUB_ENV"
-
-      - name: Upload distro artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: seex-${{ inputs.tag }}-${{ matrix.asset_suffix }}
-          path: ${{ env.ASSETS }}
 
   publish:
     name: publish GitHub release
     runs-on: ubuntu-26.04
-    needs: [build, build-linux-distro]
+    needs: [build]
     env:
       RELEASE_TAG: ${{ inputs.tag }}
     steps:

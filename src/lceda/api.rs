@@ -23,6 +23,17 @@ const SVGS_API: &str = "https://lceda.cn/api/products";
 const MAX_REQUEST_ATTEMPTS: usize = 3;
 const RETRY_BASE_DELAY_MS: u64 = 250;
 
+/// Ready-to-render assets fetched directly from LCEDA APIs for the Preview tab.
+#[derive(Debug, Clone)]
+pub struct PreviewData {
+    pub lcsc_id: String,
+    pub title: String,
+    pub symbol_svg: Option<String>,
+    pub footprint_svg: Option<String>,
+    pub obj_text: Option<String>,
+    pub svg_notice: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LcedaClient {
     client: Client,
@@ -175,6 +186,30 @@ impl LcedaClient {
         let model_uuid = self.get_model_uuid(&item).await?;
         let bytes = self.download_obj_bytes(&model_uuid).await?;
         Ok((bytes, title))
+    }
+
+    /// Fetches the symbol SVG, footprint SVG, and 3D OBJ directly from LCEDA
+    /// endpoints without loading the full LCSC product webpage.
+    pub async fn fetch_preview_data(&self, lcsc_id: &str) -> Result<PreviewData> {
+        let trimmed = lcsc_id.trim();
+        let (svgs_res, item_res) = tokio::join!(
+            self.download_product_svgs(trimmed),
+            self.select_item(trimmed, 1),
+        );
+
+        let (title, obj_res) = match &item_res {
+            Ok(item) => {
+                let title = item.display_name().to_string();
+                let obj = match self.get_model_uuid(item).await {
+                    Ok(uuid) => self.download_obj_bytes(&uuid).await,
+                    Err(err) => Err(err),
+                };
+                (Some(title), obj)
+            }
+            Err(_) => (None, Err(AppError::MissingModelUuid)),
+        };
+
+        assemble_preview_data(trimmed, title, svgs_res, item_res.err(), obj_res)
     }
 
     /// Resolves the public LCSC product page that carries the preview dialog.
@@ -377,14 +412,77 @@ pub fn resolve_item_page_url_blocking(lcsc_id: &str) -> Result<String> {
     runtime.block_on(LcedaClient::new().resolve_item_page_url(lcsc_id))
 }
 
+/// Blocking form used by the embedded preview thread to fetch SVG and 3D assets.
+pub fn fetch_preview_data_blocking(lcsc_id: &str) -> Result<PreviewData> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| AppError::Other(format!("could not create a runtime: {error}")))?;
+    runtime.block_on(LcedaClient::new().fetch_preview_data(lcsc_id))
+}
+
+fn assemble_preview_data(
+    lcsc_id: &str,
+    title: Option<String>,
+    svgs_res: Result<Vec<PreviewSvg>>,
+    item_err: Option<AppError>,
+    obj_res: Result<Vec<u8>>,
+) -> Result<PreviewData> {
+    let mut symbol_svg = None;
+    let mut footprint_svg = None;
+    let mut svg_notice = None;
+
+    match svgs_res {
+        Ok(svgs) => {
+            for entry in svgs {
+                if entry.doc_type == PREVIEW_SYMBOL_DOC_TYPE && symbol_svg.is_none() {
+                    symbol_svg = Some(entry.svg);
+                } else if entry.doc_type == PREVIEW_FOOTPRINT_DOC_TYPE && footprint_svg.is_none() {
+                    footprint_svg = Some(entry.svg);
+                }
+            }
+        }
+        Err(err) => {
+            svg_notice = Some(err.to_string());
+        }
+    }
+
+    let obj_text = obj_res
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .filter(|text| !text.trim().is_empty());
+
+    let item_exists = title.is_some();
+    if symbol_svg.is_none() && footprint_svg.is_none() && obj_text.is_none() && !item_exists {
+        if let Some(err) = item_err {
+            return Err(err);
+        }
+        if let Some(notice) = svg_notice {
+            return Err(AppError::Other(notice));
+        }
+        return Err(AppError::NoResults(lcsc_id.to_string()));
+    }
+
+    Ok(PreviewData {
+        lcsc_id: lcsc_id.to_string(),
+        title: title.unwrap_or_else(|| lcsc_id.to_string()),
+        symbol_svg,
+        footprint_svg,
+        obj_text,
+        svg_notice,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        is_lcsc_id_keyword, is_retryable_status, item_page_url_from_datasheet, parse_product_svgs,
-        retry_delay_for_attempt, select_from_items,
+        assemble_preview_data, is_lcsc_id_keyword, is_retryable_status,
+        item_page_url_from_datasheet, parse_product_svgs, retry_delay_for_attempt,
+        select_from_items,
     };
+    use crate::error::AppError;
     use crate::lceda::SearchItem;
-    use crate::lceda::models::{PREVIEW_FOOTPRINT_DOC_TYPE, PREVIEW_SYMBOL_DOC_TYPE};
+    use crate::lceda::models::{PREVIEW_FOOTPRINT_DOC_TYPE, PREVIEW_SYMBOL_DOC_TYPE, PreviewSvg};
     use reqwest::StatusCode;
     use serde_json::json;
     use std::time::Duration;
@@ -539,5 +637,39 @@ mod tests {
             model_uuid: None,
             raw: json!({"product_code": lcsc_id}),
         }
+    }
+
+    #[test]
+    fn assembles_preview_even_when_3d_model_is_missing() {
+        let data = assemble_preview_data(
+            "C194673",
+            Some("W5100S-L".to_string()),
+            Ok(vec![PreviewSvg {
+                doc_type: PREVIEW_SYMBOL_DOC_TYPE,
+                bbox: None,
+                svg: "<svg/>".to_string(),
+            }]),
+            None,
+            Err(AppError::MissingModelUuid),
+        )
+        .expect("svgs alone should still preview");
+
+        assert_eq!(data.symbol_svg.as_deref(), Some("<svg/>"));
+        assert!(data.footprint_svg.is_none());
+        assert!(data.obj_text.is_none());
+    }
+
+    #[test]
+    fn surfaces_no_results_when_neither_svgs_nor_item_exist() {
+        let err = assemble_preview_data(
+            "C999999999",
+            None,
+            Err(AppError::Other("no drawings".to_string())),
+            Some(AppError::NoResults("C999999999".to_string())),
+            Err(AppError::MissingModelUuid),
+        )
+        .expect_err("missing component must error");
+
+        assert!(err.to_string().contains("no results found"));
     }
 }

@@ -260,6 +260,19 @@ impl MonitorState {
         }
     }
 
+    /// Removes IDs that have finished exporting from the pending queue while
+    /// keeping import history and the latest previewed component intact.
+    pub fn remove_matched_ids(&mut self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.matched.retain(|entry| {
+            let entry_id = entry.lcsc_id.trim();
+            !ids.iter()
+                .any(|done| done.trim().eq_ignore_ascii_case(entry_id))
+        });
+    }
+
     pub fn clear_all(&mut self) {
         self.history.clear();
         self.matched.clear();
@@ -421,5 +434,17 @@ mod tests {
 
         assert!(state.history.is_empty());
         assert_eq!(state.get_unique_ids(), vec!["C2040"]);
+    }
+
+    #[test]
+    fn removing_exported_ids_clears_only_finished_items() {
+        let mut state = MonitorState::new();
+        state.import_text("C194673\nC2040".to_string());
+
+        state.remove_matched_ids(&["c194673".to_string()]);
+
+        assert_eq!(state.get_unique_ids(), vec!["C2040"]);
+        assert_eq!(state.latest_imported.as_deref(), Some("C194673"));
+        assert_eq!(state.history.len(), 1);
     }
 }

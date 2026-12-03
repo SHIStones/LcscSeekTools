@@ -147,7 +147,11 @@ impl LcscSeekToolsUi {
                 .gap(px(theme::SPACE_2))
                 .child(components::badge(
                     format!("{} {}", matched_count, locale::t("ready", "个待导出")),
-                    components::Tone::Info,
+                    if matched_count > 0 {
+                        components::Tone::Info
+                    } else {
+                        components::Tone::Neutral
+                    },
                 ))
                 .child(components::primary_button(
                     "export-library",
@@ -766,9 +770,26 @@ impl LcscSeekToolsUi {
         let status = if running {
             components::badge(locale::t("Running", "运行中"), components::Tone::Info)
                 .into_any_element()
-        } else if result.is_some() {
-            components::badge(locale::t("Finished", "已完成"), components::Tone::Success)
+        } else if let Some(result_text) = &result {
+            let status_line = result_text
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("Status:"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if status_line.contains("failed") {
+                components::badge(locale::t("Failed", "失败"), components::Tone::Danger)
+                    .into_any_element()
+            } else if status_line.contains("errors") {
+                components::badge(
+                    locale::t("Completed with errors", "部分完成"),
+                    components::Tone::Warning,
+                )
                 .into_any_element()
+            } else {
+                components::badge(locale::t("Finished", "已完成"), components::Tone::Success)
+                    .into_any_element()
+            }
         } else {
             components::badge(locale::t("Idle", "待导出"), components::Tone::Neutral)
                 .into_any_element()

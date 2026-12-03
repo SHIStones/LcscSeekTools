@@ -55,7 +55,7 @@ fn notice(text: impl Into<SharedString>, color: Rgba) -> AnyElement {
 /// The common case is not a network fault at all — it is a part number that the
 /// catalogue does not carry, usually a typo or an id from another vendor.
 fn explain(error: &str) -> (SharedString, SharedString) {
-    if error.contains("no results found") {
+    if error.contains("no results found") || error.contains("component not found") {
         (
             locale::t(
                 "The LCSC catalogue has no such part number.",
@@ -70,7 +70,11 @@ fn explain(error: &str) -> (SharedString, SharedString) {
         )
     } else {
         (
-            locale::t("Could not load the datasheet.", "无法加载数据手册。").into(),
+            locale::t(
+                "Could not load the component preview.",
+                "无法加载器件预览。",
+            )
+            .into(),
             SharedString::from(error.to_string()),
         )
     }

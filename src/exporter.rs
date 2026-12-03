@@ -90,7 +90,7 @@ pub fn spawn_export(state: Arc<Mutex<MonitorState>>, req: ExportRequest) {
         } else {
             Some(create_temp_input_path())
         };
-        let result: Result<String, String> = (|| {
+        let result: Result<(String, Vec<String>), String> = (|| {
             if let Some(path) = &input_path {
                 write_ids_file(path, &req.ids)?;
             }
@@ -121,7 +121,11 @@ pub fn spawn_export(state: Arc<Mutex<MonitorState>>, req: ExportRequest) {
                 ))
                 .await
                 .map_err(|e| e.to_string())?;
-                Ok(format_kicad_summary(&req, &summary, started_at.elapsed()))
+                let succeeded = succeeded_ids_from_batch(&req.ids, &summary.failed_ids);
+                Ok((
+                    format_kicad_summary(&req, &summary, started_at.elapsed()),
+                    succeeded,
+                ))
             })
         })();
 
@@ -129,15 +133,18 @@ pub fn spawn_export(state: Arc<Mutex<MonitorState>>, req: ExportRequest) {
             let _ = fs::remove_file(path);
         }
 
-        let message = match result {
-            Ok(message) => message,
-            Err(err) => format_error(&req, &err, started_at.elapsed()),
+        let (message, succeeded_ids) = match result {
+            Ok((message, succeeded)) => (message, succeeded),
+            Err(err) => (format_error(&req, &err, started_at.elapsed()), Vec::new()),
         };
 
         if let Ok(mut s) = state.lock() {
             s.export_running = false;
             s.export_progress = None;
             s.export_last_result = Some(message.clone());
+            if !succeeded_ids.is_empty() {
+                s.remove_matched_ids(&succeeded_ids);
+            }
             s.add_debug_log(message);
         }
     });
@@ -198,7 +205,7 @@ fn run_altium_api(
     input_path: &Path,
     started_at: Instant,
     progress: ExportProgressCallback,
-) -> Result<String, String> {
+) -> Result<(String, Vec<String>), String> {
     // A package that cannot be resolved fails before anything is downloaded:
     // exporting into the wrong folder is worse than not exporting at all.
     let libpkg = if req.libpkg_enabled {
@@ -222,7 +229,11 @@ fn run_altium_api(
         )
         .await
         .map_err(|e| e.to_string())?;
-        Ok(format_altium_summary(req, &summary, started_at.elapsed()))
+        let succeeded = succeeded_ids_from_batch(&req.ids, &summary.failed_ids);
+        Ok((
+            format_altium_summary(req, &summary, started_at.elapsed()),
+            succeeded,
+        ))
     })
 }
 
@@ -230,7 +241,7 @@ fn run_altium_3d_api(
     req: &ExportRequest,
     state: &Arc<Mutex<MonitorState>>,
     started_at: Instant,
-) -> Result<String, String> {
+) -> Result<(String, Vec<String>), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -257,12 +268,16 @@ fn run_altium_3d_api(
 
         let mut success = 0usize;
         let mut failed = Vec::new();
+        let mut failed_ids = Vec::new();
         let mut completed = 0usize;
         while let Some((id, result)) = jobs.next().await {
             completed += 1;
             match result {
                 Ok(_) => success += 1,
-                Err(error) => failed.push(format!("{id}: {error}")),
+                Err(error) => {
+                    failed.push(format!("{id}: {error}"));
+                    failed_ids.push(id);
+                }
             }
             set_progress(
                 state,
@@ -288,7 +303,8 @@ fn run_altium_3d_api(
         if !failed.is_empty() {
             lines.push(format!("Failed IDs: {}", failed.join(", ")));
         }
-        Ok(lines.join("\n"))
+        let succeeded = succeeded_ids_from_batch(&req.ids, &failed_ids);
+        Ok((lines.join("\n"), succeeded))
     })
 }
 
@@ -639,4 +655,33 @@ fn target_folders(req: &ExportRequest) -> Vec<&'static str> {
 
 fn yes_no(value: bool) -> &'static str {
     if value { "ON" } else { "OFF" }
+}
+
+fn succeeded_ids_from_batch(requested: &[String], failed: &[String]) -> Vec<String> {
+    requested
+        .iter()
+        .filter(|id| {
+            let trimmed = id.trim();
+            !trimmed.is_empty()
+                && !failed
+                    .iter()
+                    .any(|bad| bad.trim().eq_ignore_ascii_case(trimmed))
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::succeeded_ids_from_batch;
+
+    #[test]
+    fn keeps_only_ids_not_reported_as_failed() {
+        let requested = vec!["C194673".to_string(), "C2040".to_string()];
+        let failed = vec!["c2040".to_string()];
+        assert_eq!(
+            succeeded_ids_from_batch(&requested, &failed),
+            vec!["C194673".to_string()]
+        );
+    }
 }

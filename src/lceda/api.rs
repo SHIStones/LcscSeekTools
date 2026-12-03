@@ -191,10 +191,10 @@ impl LcedaClient {
     /// Fetches the symbol SVG, footprint SVG, and 3D OBJ directly from LCEDA
     /// endpoints without loading the full LCSC product webpage.
     pub async fn fetch_preview_data(&self, lcsc_id: &str) -> Result<PreviewData> {
-        let trimmed = lcsc_id.trim();
+        let normalized = lcsc_id.trim().to_ascii_uppercase();
         let (svgs_res, item_res) = tokio::join!(
-            self.download_product_svgs(trimmed),
-            self.select_item(trimmed, 1),
+            self.download_product_svgs(&normalized),
+            self.select_item(&normalized, 1),
         );
 
         let (title, obj_res) = match &item_res {
@@ -209,7 +209,7 @@ impl LcedaClient {
             Err(_) => (None, Err(AppError::MissingModelUuid)),
         };
 
-        assemble_preview_data(trimmed, title, svgs_res, item_res.err(), obj_res)
+        assemble_preview_data(&normalized, title, svgs_res, item_res.err(), obj_res)
     }
 
     /// Resolves the public LCSC product page that carries the preview dialog.

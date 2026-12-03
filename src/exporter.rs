@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::monitor::{ExportProgressCallback, ExportProgressState, MonitorState};
 
 const DEFAULT_LIBRARY_NAME: &str = "LcscSeekToolsMerged";
-const DEFAULT_OUTPUT_DIR: &str = "export_export";
+const DEFAULT_OUTPUT_DIR: &str = "export";
 
 pub struct ExportRequest {
     pub ids: Vec<String>,
@@ -73,13 +73,19 @@ impl ExportRequest {
 }
 
 pub fn spawn_export(state: Arc<Mutex<MonitorState>>, req: ExportRequest) {
+    if req.ids.is_empty() {
+        return;
+    }
     if let Ok(mut s) = state.lock() {
+        if s.export_running {
+            return;
+        }
         s.export_running = true;
         s.export_last_result = None;
         s.export_progress = Some(ExportProgressState {
             current: 0,
             total: req.ids.len(),
-            message: "Preparing export export...".to_string(),
+            message: "Preparing export...".to_string(),
         });
     }
 
@@ -295,13 +301,22 @@ fn run_altium_3d_api(
             },
             "Target: Altium".to_string(),
             format!("Elapsed: {}", format_duration(started_at.elapsed())),
-            format!("3D models: success {} | failed {}", success, failed.len()),
+            format!(
+                "export Altium 3D batch complete. Total: {} | Skipped: 0 | Success: {} | Failed: {}",
+                total,
+                success,
+                failed.len(),
+            ),
             "Targets: 3D".to_string(),
             format!("Output directory: {}", output.display()),
             format!("Parallel: {parallel}"),
         ];
-        if !failed.is_empty() {
-            lines.push(format!("Failed IDs: {}", failed.join(", ")));
+        if !failed_ids.is_empty() {
+            lines.push(format!("Failed IDs: {}", failed_ids.join(", ")));
+            lines.push("Failure details:".to_string());
+            for detail in &failed {
+                lines.push(format!("- {detail}"));
+            }
         }
         let succeeded = succeeded_ids_from_batch(&req.ids, &failed_ids);
         Ok((lines.join("\n"), succeeded))
@@ -450,7 +465,11 @@ fn resolve_library_name(req: &ExportRequest) -> String {
 
 fn format_altium_summary(req: &ExportRequest, summary: &BatchSummary, elapsed: Duration) -> String {
     let mut lines = vec![
-        "Status: Success".to_string(),
+        if summary.failed == 0 {
+            "Status: Success".to_string()
+        } else {
+            "Status: Completed with errors".to_string()
+        },
         "Target: Altium".to_string(),
         format!("Elapsed: {}", format_duration(elapsed)),
         format!(
@@ -504,7 +523,11 @@ fn format_kicad_summary(
     elapsed: Duration,
 ) -> String {
     let mut lines = vec![
-        "Status: Success".to_string(),
+        if summary.failed == 0 {
+            "Status: Success".to_string()
+        } else {
+            "Status: Completed with errors".to_string()
+        },
         "Target: KiCad".to_string(),
         format!("Elapsed: {}", format_duration(elapsed)),
         format!(
@@ -592,10 +615,12 @@ fn format_error(req: &ExportRequest, error: &str, elapsed: Duration) -> String {
         format!("Target: {target}"),
         format!("Elapsed: {}", format_duration(elapsed)),
     ];
+    let trimmed_error = error.trim();
+    if !trimmed_error.is_empty() {
+        lines.push(trimmed_error.to_string());
+    }
     if !failed_ids.is_empty() {
         lines.push(format!("Failed IDs: {}", failed_ids.join(", ")));
-    } else {
-        lines.push(error.to_string());
     }
     lines.push(format!("Targets: {}", mode_label(req)));
     lines.push(format!(
@@ -673,7 +698,9 @@ fn succeeded_ids_from_batch(requested: &[String], failed: &[String]) -> Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::succeeded_ids_from_batch;
+    use super::{ExportRequest, format_error, succeeded_ids_from_batch};
+    use crate::monitor::MonitorState;
+    use std::time::Duration;
 
     #[test]
     fn keeps_only_ids_not_reported_as_failed() {
@@ -683,5 +710,18 @@ mod tests {
             succeeded_ids_from_batch(&requested, &failed),
             vec!["C194673".to_string()]
         );
+    }
+
+    #[test]
+    fn error_summary_preserves_reason_even_when_ids_are_mentioned() {
+        let state = MonitorState::new();
+        let req = ExportRequest::from_state(&state, vec!["C194673".to_string()]);
+        let formatted = format_error(
+            &req,
+            "C194673: io error: Access is denied",
+            Duration::from_millis(50),
+        );
+        assert!(formatted.contains("C194673: io error: Access is denied"));
+        assert!(formatted.contains("Failed IDs: C194673"));
     }
 }

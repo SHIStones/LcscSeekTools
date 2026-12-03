@@ -255,7 +255,7 @@ impl LcscSeekToolsUi {
         // symbol library and one footprint directory, so there is nothing to
         // merge. Append applies to both, with the same meaning in each.
         let mut writes = div().flex().flex_row().items_center().gap(px(6.0));
-        if mode != "3d" {
+        if current_mode != "3d" {
             if !is_kicad {
                 writes = writes.child(components::hint(
                     components::selectable(
@@ -329,7 +329,7 @@ impl LcscSeekToolsUi {
                     .child(scopes),
             );
 
-        if mode != "3d" {
+        if current_mode != "3d" {
             body = body.child(
                 div()
                     .flex()
@@ -342,7 +342,7 @@ impl LcscSeekToolsUi {
 
         // The card is stretched to match the destination card beside it, so the
         // note sits at the bottom rather than leaving the space blank.
-        let note = if mode == "3d" {
+        let note = if current_mode == "3d" {
             locale::t(
                 "A 3D run only downloads models; no library file is written.",
                 "3D 只下载模型，不会写入库文件。",
@@ -398,11 +398,20 @@ impl LcscSeekToolsUi {
         let libpkg_name_input = self.input(InputSlot::LibPkgName, window, cx);
         let libpkg_path_input = self.input(InputSlot::LibPkgPath, window, cx);
 
-        let (libpkg, mode) = self
+        let (target, libpkg, mode, kicad_mode) = self
             .state
             .lock()
-            .map(|state| (state.export_libpkg, state.export_mode.clone()))
-            .unwrap_or((false, String::new()));
+            .map(|state| {
+                (
+                    state.export_target.clone(),
+                    state.export_libpkg,
+                    state.export_mode.clone(),
+                    state.export_kicad_mode.clone(),
+                )
+            })
+            .unwrap_or_default();
+        let current_mode = if target == "kicad" { kicad_mode } else { mode };
+        let use_libpkg = target != "kicad" && current_mode != "3d" && libpkg;
 
         let mut body = div()
             .flex()
@@ -413,7 +422,7 @@ impl LcscSeekToolsUi {
 
         // The package folder replaces the export directory: a package export
         // never writes to the plain output folder.
-        if !libpkg {
+        if !use_libpkg {
             body = body.child(
                 div()
                     .flex()
@@ -490,8 +499,8 @@ impl LcscSeekToolsUi {
             );
 
         // The fields a package needs. Its toggle lives with the other export
-        // options; these two rows only exist while it is on.
-        if mode != "3d" && libpkg {
+        // options; these rows only exist while it is active for Altium.
+        if use_libpkg {
             body = body
                 .child(
                     div()
@@ -962,7 +971,14 @@ impl LcscSeekToolsUi {
             let Ok(state) = self.state.lock() else {
                 return;
             };
-            crate::exporter::ExportRequest::from_state(&state, state.get_unique_ids())
+            if state.export_running {
+                return;
+            }
+            let ids = state.get_unique_ids();
+            if ids.is_empty() {
+                return;
+            }
+            crate::exporter::ExportRequest::from_state(&state, ids)
         };
         crate::exporter::spawn_export(std::sync::Arc::clone(&self.state), request);
     }

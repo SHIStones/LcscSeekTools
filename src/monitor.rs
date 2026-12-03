@@ -68,7 +68,7 @@ impl MonitorState {
             latest_imported: None,
             match_debug_log: Vec::new(),
             export_target: "altium".to_string(),
-            export_output_path: "export_export".to_string(),
+            export_output_path: "export".to_string(),
             export_last_result: None,
             export_running: false,
             export_progress: None,
@@ -256,7 +256,14 @@ impl MonitorState {
 
     pub fn delete_matched(&mut self, index: usize) {
         if index < self.matched.len() {
-            self.matched.remove(index);
+            let removed = self.matched.remove(index);
+            if self
+                .latest_imported
+                .as_deref()
+                .is_some_and(|latest| latest.eq_ignore_ascii_case(removed.lcsc_id.trim()))
+            {
+                self.latest_imported = self.matched.first().map(|entry| entry.lcsc_id.clone());
+            }
         }
     }
 
@@ -446,5 +453,24 @@ mod tests {
         assert_eq!(state.get_unique_ids(), vec!["C2040"]);
         assert_eq!(state.latest_imported.as_deref(), Some("C194673"));
         assert_eq!(state.history.len(), 1);
+    }
+
+    #[test]
+    fn deleting_latest_matched_updates_preview_target() {
+        let mut state = MonitorState::new();
+        state.import_text("C2040".to_string());
+        state.import_text("C194673".to_string());
+        assert_eq!(state.latest_imported.as_deref(), Some("C194673"));
+
+        let index = state
+            .matched
+            .iter()
+            .position(|entry| entry.lcsc_id == "C194673")
+            .expect("C194673 was matched");
+        state.delete_matched(index);
+        assert_eq!(state.latest_imported.as_deref(), Some("C2040"));
+
+        state.delete_matched(0);
+        assert_eq!(state.latest_imported, None);
     }
 }

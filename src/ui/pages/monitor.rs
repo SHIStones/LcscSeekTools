@@ -134,11 +134,22 @@ impl LcscSeekToolsUi {
 
     fn monitor_stats(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let _ = cx;
-        let (matched, history) = self
+        let (matched, history, target) = self
             .state
             .lock()
-            .map(|state| (state.matched.len(), state.history.len()))
-            .unwrap_or((0, 0));
+            .map(|state| {
+                (
+                    state.matched.len(),
+                    state.history.len(),
+                    state.export_target.clone(),
+                )
+            })
+            .unwrap_or_else(|_| (0, 0, "altium".to_string()));
+        let (target_name, target_version) = if target == "kicad" {
+            ("KiCad", "KiCad 9+")
+        } else {
+            ("Altium", "AD 23+")
+        };
 
         let mut row = div()
             .flex()
@@ -162,8 +173,8 @@ impl LcscSeekToolsUi {
             ))
             .child(stat_card(
                 locale::t("Target", "导出目标"),
-                "Altium".to_string(),
-                Some(locale::t("AD 23+", "AD 23+")),
+                target_name.to_string(),
+                Some(target_version),
                 theme::green(),
             ));
 

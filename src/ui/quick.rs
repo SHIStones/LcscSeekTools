@@ -479,10 +479,9 @@ fn run_export(id: &str) -> bool {
     let Some(state) = STATE.get() else {
         return false;
     };
-    let request = state
-        .lock()
-        .ok()
-        .map(|state| ExportRequest::from_state(&state, ids.clone()));
+    let request = state.lock().ok().and_then(|state| {
+        (!state.export_running).then(|| ExportRequest::from_state(&state, ids.clone()))
+    });
     let Some(request) = request else {
         return false;
     };

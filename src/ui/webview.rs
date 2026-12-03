@@ -800,6 +800,7 @@ mod platform {
             id: String,
             bounds: PixelBounds,
             visible: bool,
+            dark: bool,
         },
         /// Load the id again, keeping the window where it is.
         Reload(String),
@@ -913,7 +914,7 @@ mod platform {
         };
         let mut point = POINT { x: 0, y: 0 };
         let ok = unsafe { GetClientRect(app, &mut rect) };
-        if ok == 0 {
+        if ok == 0 || rect.right <= rect.left || rect.bottom <= rect.top {
             return None;
         }
         let ok = unsafe { ClientToScreen(app, &mut point) };
@@ -1049,6 +1050,7 @@ mod platform {
         let mut current_id = initial_id.clone();
         let mut bounds = initial_bounds;
         let mut visible = initial_visible;
+        let mut last_dark = crate::ui::theme::is_dark_mode();
         let mut last_position = (0, 0);
         let mut last_follow = Instant::now();
         let mut page_ready = false;
@@ -1096,6 +1098,7 @@ mod platform {
                         id,
                         bounds: next,
                         visible: next_visible,
+                        dark,
                     } => {
                         bounds = next;
                         visible = next_visible;
@@ -1109,6 +1112,14 @@ mod platform {
                                     ShowWindow(host, SW_HIDE);
                                 }
                                 active_seq = start_fetch(&current_id, &fetch_tx);
+                            }
+                            if dark != last_dark {
+                                last_dark = dark;
+                                if SHELL_READY.load(Ordering::SeqCst) {
+                                    let _ = webview.evaluate_script(&format!(
+                                        "document.body.classList.toggle('dark', {dark});"
+                                    ));
+                                }
                             }
                             let _ = webview.set_bounds(physical_rect(bounds.width, bounds.height));
                         }
@@ -1234,6 +1245,7 @@ mod platform {
                 id,
                 bounds,
                 visible,
+                dark: crate::ui::theme::is_dark_mode(),
             });
         }
     }
